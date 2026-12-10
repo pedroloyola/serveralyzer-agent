@@ -305,8 +305,9 @@ impl Record {
     /// Reads the record in `slot`. `Ok(None)` is a slot never written (all 32 bytes zero).
     ///
     /// Checks, in this order: empty slot, CRC, reserved flags (record version 1 only), sequence
-    /// number and slot, field ranges. A record version above 1 is read for the fields of
-    /// version 1; its flag bits 4-7 are ignored, so an older reader keeps working.
+    /// number and slot, then each field in the order cpu, memory, disk, load1; the first bad
+    /// field gives the error. A record version above 1 is read for the fields of version 1; its
+    /// flag bits 4-7 are ignored, so an older reader keeps working.
     pub fn decode(bytes: &[u8; RECORD_SIZE], slot: u32) -> Result<Option<Self>, RecordError> {
         let [version, flags, ..] = *bytes;
         if version == 0 {

@@ -177,6 +177,7 @@ pub fn cases() -> Vec<Case> {
         case.bytes[at..at + RECORD_SIZE].copy_from_slice(&bytes);
     }
     cases.push(corrupt_records());
+    cases.push(field_order());
     cases.push({
         let mut bytes = new_file(CREATED_AT_MS);
         (1..=3).for_each(|seq| put(&mut bytes, &record(seq)));
@@ -317,6 +318,51 @@ fn corrupt_records() -> Case {
                 (6, RecordError::ZeroSeq),
                 (7, RecordError::WrongSlot),
                 (100, RecordError::NotEmpty),
+            ],
+        },
+    }
+}
+
+/// Two bad fields in one record: the first field in the order cpu, memory, disk, load1 names
+/// the error, whatever the kind of the second.
+fn field_order() -> Case {
+    let mut bytes = new_file(CREATED_AT_MS);
+    (1..=4).for_each(|seq| put(&mut bytes, &record(seq)));
+    let resealed = |r: Record, edit: &dyn Fn(&mut [u8; RECORD_SIZE])| {
+        let mut b = r.encode();
+        edit(&mut b);
+        seal_record(&mut b);
+        b
+    };
+    // Slot 1, seq 2: CPU flag clear but the field is 1, and memory 10001, CRC valid.
+    write(
+        &mut bytes,
+        1,
+        &resealed(record(2), &|b| {
+            b[1] &= !sabuf::FLAG_CPU;
+            b[2..4].copy_from_slice(&1u16.to_le_bytes());
+            b[4..6].copy_from_slice(&10_001u16.to_le_bytes());
+        }),
+    );
+    // Slot 2, seq 3: memory 10001, and disk flag clear but the field is 1, CRC valid.
+    write(
+        &mut bytes,
+        2,
+        &resealed(record(3), &|b| {
+            b[1] &= !sabuf::FLAG_DISK;
+            b[4..6].copy_from_slice(&10_001u16.to_le_bytes());
+            b[6..8].copy_from_slice(&1u16.to_le_bytes());
+        }),
+    );
+    Case {
+        name: "field-order",
+        about: "two bad fields per record; the first of cpu, memory, disk, load1 names the error",
+        bytes,
+        expect: Expect::Readable {
+            records: vec![record(1), record(4)],
+            invalid: vec![
+                (1, RecordError::ValueWithoutFlag),
+                (2, RecordError::OutOfRange),
             ],
         },
     }

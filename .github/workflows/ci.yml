@@ -50,5 +50,8 @@ jobs:
       - name: Golden vectors are up to date
         run: cargo run --locked --quiet -p gen-vectors -- --check
 
+      - name: Runtime dependency check fails when it must
+        run: scripts/check-runtime-deps.sh --self-test
+
       - name: Runtime dependencies are libc only
         run: scripts/check-runtime-deps.sh

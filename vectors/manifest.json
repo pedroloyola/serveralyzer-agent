@@ -118,6 +118,20 @@
       ]
     },
     {
+      "file": "field-order.sabuf",
+      "about": "two bad fields per record; the first of cpu, memory, disk, load1 names the error",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 2,
+      "newest_seq": 4,
+      "invalid": [{"slot": 1, "error": "value_without_flag"}, {"slot": 2, "error": "out_of_range"}],
+      "records": [
+        {"seq": 1, "slot": 0, "version": 1, "wall_ms": 1796083260000, "boot_s": 660, "cpu": 37, "memory": 2011, "disk": 4321, "load1": 3},
+        {"seq": 4, "slot": 3, "version": 1, "wall_ms": 1796083440000, "boot_s": 840, "cpu": 148, "memory": 2044, "disk": 4321, "load1": 12}
+      ]
+    },
+    {
       "file": "truncated.sabuf",
       "about": "a valid header and records, cut in the middle of the fourth slot",
       "length": 177,

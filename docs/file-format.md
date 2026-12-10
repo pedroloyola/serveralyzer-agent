@@ -89,10 +89,13 @@ holds a valid record or is skipped for the first of these reasons:
 | `reserved_flags` | record version 1 and any of flag bits 4-7 set |
 | `zero_seq` | sequence number 0 |
 | `wrong_slot` | `(seq - 1) mod 10080` is not this slot |
-| `out_of_range` | a percent field with its flag set is above 10000 |
-| `value_without_flag` | a field with its flag clear is not zero |
+| `value_without_flag` or `out_of_range` | a field is bad, as below |
 
-load1 has no upper bound.
+The fields are checked one at a time, in the order cpu, memory, disk, load1. The first bad field
+gives the code: `value_without_flag` when its flag is clear and it is not zero, `out_of_range`
+when it is a percent field with its flag set and above 10000. So a record with cpu not zero and
+its flag clear, and memory above 10000, is `value_without_flag`; one with memory above 10000 and
+disk not zero with its flag clear is `out_of_range`. load1 has no upper bound.
 
 Because every `seq` has exactly one slot, two valid records never share a `seq`. Records are
 ordered by `seq`, never by either clock: the wall clock may step back or forward, and seconds
