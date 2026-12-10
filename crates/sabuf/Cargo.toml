@@ -1,0 +1,16 @@
+[package]
+name = "sabuf"
+description = "The samples.sabuf ring file of serveralyzer-agent: format version 1, reader and writer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# No dependencies on purpose. The agent's only allowed runtime dependency is `libc`
+# (CI checks this), and this crate needs only `std`.
+[dependencies]
+
+[lints]
+workspace = true
