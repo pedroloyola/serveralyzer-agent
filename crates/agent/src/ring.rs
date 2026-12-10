@@ -57,6 +57,8 @@ fn read_capped(file: &File) -> io::Result<Vec<u8>> {
 }
 
 /// Creates the agent's folder 0700 if it is missing, and refuses one that is not a real folder.
+/// The mode is set through a descriptor opened without following a symlink, so a folder swapped
+/// for a link after the check is never followed.
 pub fn make_dir(dir: &Path) -> Result<(), Fail> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent).map_err(|e| Fail::from_io(&e))?;
@@ -66,11 +68,21 @@ pub fn make_dir(dir: &Path) -> Result<(), Fail> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(Fail::from_io(&e)),
     }
-    let meta = fs::symlink_metadata(dir).map_err(|e| Fail::from_io(&e))?;
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ENOTDIR) => Fail::UnsafePath,
+            _ => Fail::from_io(&e),
+        })?;
+    let meta = folder.metadata().map_err(|e| Fail::from_io(&e))?;
     if !meta.is_dir() {
         return Err(Fail::UnsafePath);
     }
-    fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(|e| Fail::from_io(&e))
+    folder
+        .set_permissions(Permissions::from_mode(0o700))
+        .map_err(|e| Fail::from_io(&e))
 }
 
 /// Creates the samples file, or keeps it when it is already a valid format version 1 file.
@@ -318,6 +330,29 @@ mod tests {
         std::os::unix::fs::symlink(&target, paths.samples()).unwrap();
         assert_eq!(init(&paths, 1), Err(Fail::UnsafePath));
         assert_eq!(fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn make_dir_tightens_a_folder_and_never_follows_a_link() {
+        let tmp = TempDir::new("makedir");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tmp.0.join("share/agent");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+        make_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+
+        let target = tmp.0.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
+        let link = tmp.0.join("share/link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(make_dir(&link), Err(Fail::UnsafePath));
+        assert_eq!(mode(&target), 0o755, "the link's target keeps its mode");
+
+        let file = tmp.0.join("share/file");
+        fs::write(&file, b"").unwrap();
+        assert_eq!(make_dir(&file), Err(Fail::UnsafePath));
     }
 
     #[test]

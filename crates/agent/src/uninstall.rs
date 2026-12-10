@@ -2,7 +2,7 @@
 //! `systemctl`, so it stays outside the sandbox that `init` and `sample` run in.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,13 +12,22 @@ use crate::{Fail, Paths, ring};
 /// Every crontab line the agent adds ends with this.
 pub const CRON_MARKER: &str = "# serveralyzer-agent";
 const UNIT: &str = "serveralyzer-agent";
+/// The longest `schedule` file read; the words in it are `cron` and `systemd`.
+const SCHEDULE_MAX: u64 = 16;
 
 /// Removes the schedule, then the folder. Running it again, or with nothing installed, is not
 /// an error. When the schedule cannot be removed the folder stays, with `crontab.bak` in it.
+/// While `crontab.bak` is there, the user's crontab may be damaged and that file may be the only
+/// copy of it, so `uninstall` changes nothing and fails again with `crontab_restore_failed`.
 pub fn uninstall(paths: &Paths) -> Result<(), Fail> {
-    match fs::read_to_string(paths.dir.join("schedule")) {
-        Ok(kind) if kind.trim() == "cron" => remove_cron(paths)?,
-        Ok(kind) if kind.trim() == "systemd" => remove_systemd(paths)?,
+    match fs::symlink_metadata(paths.dir.join("crontab.bak")) {
+        Ok(_) => return Err(Fail::CrontabRestoreFailed),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Fail::from_io(&e)),
+    }
+    match schedule(paths)?.as_deref() {
+        Some("cron") => remove_cron(paths)?,
+        Some("systemd") => remove_systemd(paths)?,
         // No folder, no schedule file, or one we do not know: clear both kinds.
         _ => {
             remove_cron(paths)?;
@@ -26,6 +35,31 @@ pub fn uninstall(paths: &Paths) -> Result<(), Fail> {
         }
     }
     remove_dir(&paths.dir)
+}
+
+/// The word in `schedule`, read without following a symlink and only from a regular file, at
+/// most [`SCHEDULE_MAX`] bytes. `None` when it is missing or does not read as text.
+fn schedule(paths: &Paths) -> Result<Option<String>, Fail> {
+    let path = paths.dir.join("schedule");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => return Err(Fail::UnsafePath),
+        Ok(_) => {}
+        Err(_) => return Ok(None),
+    }
+    // O_NONBLOCK: a FIFO put there after the check must not hang the open.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|e| Fail::from_io(&e))?;
+    if !file.metadata().map_err(|e| Fail::from_io(&e))?.is_file() {
+        return Err(Fail::UnsafePath);
+    }
+    let mut bytes = Vec::new();
+    file.take(SCHEDULE_MAX)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Fail::from_io(&e))?;
+    Ok(String::from_utf8(bytes).ok().map(|s| s.trim().to_owned()))
 }
 
 /// What `crontab -l` said.
@@ -38,12 +72,23 @@ enum Listing {
 }
 
 impl Listing {
-    /// Whether this listing holds exactly `want`. An empty crontab may list as none.
-    fn is(&self, want: &str) -> bool {
-        match self {
-            Self::Text(text) => text == want,
-            Self::None => want.trim().is_empty(),
+    /// Whether this listing holds every line of `want`, in order, with no agent line beyond
+    /// those `want` has. Lines are compared without trailing blanks, and blank lines and extra
+    /// lines (a header some crons add when listing) are allowed. An empty crontab may list as
+    /// none.
+    fn holds(&self, want: &str) -> bool {
+        let text = match self {
+            Self::Text(text) => text.as_str(),
+            Self::None => "",
+        };
+        let lines = || text.lines().map(str::trim_end).filter(|l| !l.is_empty());
+        let wanted = || want.lines().map(str::trim_end).filter(|l| !l.is_empty());
+        let marked = |l: &&str| l.ends_with(CRON_MARKER);
+        if lines().filter(marked).count() > wanted().filter(marked).count() {
+            return false;
         }
+        let mut have = lines();
+        wanted().all(|w| have.any(|l| l == w))
     }
 }
 
@@ -101,7 +146,8 @@ fn without_agent(text: &str) -> String {
 }
 
 /// The safe crontab edit: list, back up, write, list again to check, and put the original back
-/// on any difference.
+/// when the check fails. Once the original is back and checked, the backup goes, so a
+/// `crontab.bak` left in the folder always means the crontab may be damaged.
 fn remove_cron(paths: &Paths) -> Result<(), Fail> {
     let Listing::Text(original) = crontab_list()? else {
         return Ok(());
@@ -111,10 +157,12 @@ fn remove_cron(paths: &Paths) -> Result<(), Fail> {
         return Ok(());
     }
     backup(paths, original.as_bytes())?;
-    if crontab_write(kept.as_bytes()) && crontab_list().is_ok_and(|l| l.is(&kept)) {
+    if crontab_write(kept.as_bytes()) && crontab_list().is_ok_and(|l| l.holds(&kept)) {
         return Ok(());
     }
-    if crontab_write(original.as_bytes()) && crontab_list().is_ok_and(|l| l.is(&original)) {
+    if crontab_write(original.as_bytes()) && crontab_list().is_ok_and(|l| l.holds(&original)) {
+        // If the backup cannot be removed it stays, and the next run fails safe on it.
+        let _ = fs::remove_file(paths.dir.join("crontab.bak"));
         Err(Fail::CrontabRestored)
     } else {
         Err(Fail::CrontabRestoreFailed)
@@ -201,11 +249,29 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_holds_the_wanted_lines_in_order() {
+        let want = "MAILTO=me\n\n0 3 * * * backup.sh\n";
+        assert!(Listing::Text(want.into()).holds(want));
+        assert!(Listing::Text("MAILTO=me\n0 3 * * * backup.sh".into()).holds(want));
+        let header = "# DO NOT EDIT THIS FILE - edit the master and reinstall.\n";
+        assert!(Listing::Text(format!("{header}{want}")).holds(want));
+        assert!(!Listing::Text("0 3 * * * backup.sh\nMAILTO=me\n".into()).holds(want));
+        assert!(!Listing::Text("MAILTO=me\n".into()).holds(want));
+        let left = format!("{want}* * * * * run sample {CRON_MARKER}\n");
+        assert!(
+            !Listing::Text(left.clone()).holds(want),
+            "an agent line remains"
+        );
+        assert!(
+            Listing::Text(left.clone()).holds(&left),
+            "unless they were wanted"
+        );
+    }
+
+    #[test]
     fn an_empty_crontab_may_list_as_none() {
-        assert!(Listing::None.is(""));
-        assert!(Listing::None.is("\n"));
-        assert!(!Listing::None.is("a\n"));
-        assert!(Listing::Text("a\n".into()).is("a\n"));
-        assert!(!Listing::Text("a\n".into()).is("a"));
+        assert!(Listing::None.holds(""));
+        assert!(Listing::None.holds("\n"));
+        assert!(!Listing::None.holds("a\n"));
     }
 }

@@ -16,7 +16,7 @@ be an absolute path:
 | `.sha256` | the binary's checksum, checked by the app |
 | `samples.sabuf` | the samples, 0600; see `file-format.md` |
 | `schedule` | `cron` or `systemd`: how `sample` is scheduled |
-| `crontab.bak` | the user's crontab as it was before `uninstall` edited it |
+| `crontab.bak` | the user's crontab as it was before `uninstall` edited it, there only while putting it back failed |
 
 The app writes the binary, `run`, `.sha256`, `schedule` and the schedule entry. The binary writes
 only `samples.sabuf` and `crontab.bak`.
@@ -45,12 +45,20 @@ It gives up after 5 seconds, writing nothing; at 6 seconds the kernel ends it (`
 disk at the write skips that minute and exits 0.
 
 `uninstall` removes the schedule entry named in `schedule`, then the folder. With no `schedule`
-file, or an unknown word in it, it clears both kinds. Running it again is not an error.
+file, or an unknown word in it, it clears both kinds. It reads at most 16 bytes of `schedule`,
+without following a symlink, and refuses one that is not a regular file. Running it again is not
+an error.
 
 - cron: lists the crontab (`crontab -l`; "no crontab" means nothing to do), saves it to
   `crontab.bak`, writes it back without the lines ending in `# serveralyzer-agent`, and lists it
-  again. If the result is not exactly what it wrote, it puts the original back and fails, keeping
-  the folder.
+  again. The new listing must hold every line it wrote, in the same order, and no line ending in
+  the marker; lines are compared without trailing blanks, and blank lines and lines the listing
+  adds (such as a header) are allowed. If not, it puts the original back, checks it the same
+  way, removes `crontab.bak` and fails, keeping the folder. If putting it back fails too,
+  `crontab.bak` stays.
+- While `crontab.bak` is in the folder the crontab may be damaged and that file may be its only
+  copy, so `uninstall` changes nothing and fails with `crontab_restore_failed` again. Once the
+  crontab is fixed by hand, removing `crontab.bak` lets `uninstall` run.
 - systemd: `systemctl --user disable --now serveralyzer-agent.timer`, then removes
   `~/.config/systemd/user/serveralyzer-agent.{service,timer}` and the timer's link in
   `timers.target.wants/`, then `systemctl --user daemon-reload`. `systemctl` failing does not
@@ -89,8 +97,8 @@ value and no path, and exits with the code's number. Exit 1 is never used.
 | 10 | `deadline` | `sample` took over 5 seconds and wrote nothing |
 | 11 | `crontab_unreadable` | `crontab -l` failed other than with "no crontab"; nothing changed |
 | 12 | `crontab_restored` | the edited crontab did not stick; the original is back, folder kept |
-| 13 | `crontab_restore_failed` | putting the original back failed too; it is in `crontab.bak` |
-| 14 | `unsafe_path` | the folder or `samples.sabuf` is a symlink or not the expected type |
+| 13 | `crontab_restore_failed` | putting the original back failed too, or an earlier run left `crontab.bak`; the original is in `crontab.bak` |
+| 14 | `unsafe_path` | the folder, `samples.sabuf` or `schedule` is a symlink or not the expected type |
 | 15 | | kept for the sandbox |
 
 A held lock and a full disk during `sample` are not failures: that minute is skipped, exit 0.
