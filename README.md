@@ -9,12 +9,13 @@ SSH session it already uses.
 ## Layout
 
 - `docs/file-format.md`: the `samples.sabuf` format, the contract between the agent and the app.
+- `docs/agent.md`: the binary's commands, folder, metrics and failure codes.
+- `crates/agent`: the `serveralyzer-agent` binary: `init`, `sample`, `uninstall`.
 - `crates/sabuf`: reader and writer of that format. No dependencies.
 - `tools/gen-vectors`: generates the golden vectors in `vectors/`; `--check` verifies them.
 - `vectors/`: golden files every reader must pass, described in `vectors/manifest.json`.
 
-The agent binary (`init`, `sample`, `uninstall`), its sandbox and the reproducible release build
-come in later changes.
+The sandbox and the reproducible release build come in later changes.
 
 ## Build and test
 

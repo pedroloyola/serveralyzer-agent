@@ -1,6 +1,7 @@
 #!/bin/sh
-# Fails if any workspace crate that runs on a server has a runtime dependency other than `libc`.
-# Dev tools (tools/) are not shipped and are not checked here.
+# Fails if any workspace crate that runs on a server has a runtime dependency other than `libc`
+# or another of those crates, which is checked in turn. Dev tools (tools/) are not shipped and
+# are not checked here.
 #
 # usage: scripts/check-runtime-deps.sh              check the shipped crates
 #        scripts/check-runtime-deps.sh --self-test  prove the check fails when it must
@@ -8,6 +9,7 @@ set -eu
 
 # Crates that run on a server, separated by spaces or newlines. Add each new one here.
 shipped="
+serveralyzer-agent
 sabuf
 "
 allowed="libc"
@@ -29,10 +31,12 @@ deps_of() {
     printf '%s\n' "$tree" | awk -v self="$2" '$1 != self {print $1}' | sort -u
 }
 
-# check MANIFEST CRATE...: fails if any CRATE has a runtime dependency outside $allowed.
+# check MANIFEST CRATE...: fails if any CRATE has a runtime dependency outside $allowed and the
+# CRATEs themselves.
 check() {
     manifest=$1
     shift
+    ok=" $allowed $* "
     status=0
     for crate in "$@"; do
         if ! deps=$(deps_of "$manifest" "$crate"); then
@@ -40,7 +44,7 @@ check() {
             continue
         fi
         for dep in $deps; do
-            case " $allowed " in
+            case "$ok" in
                 *" $dep "*) ;;
                 *) echo "$crate: runtime dependency not allowed: $dep" >&2; status=1 ;;
             esac
@@ -69,7 +73,8 @@ self_test() {
     crate forbidden
     crate good libc
     crate bad libc forbidden
-    printf '[workspace]\nresolver = "3"\nmembers = ["libc", "forbidden", "good", "bad"]\n' >"$dir/Cargo.toml"
+    crate outer good
+    printf '[workspace]\nresolver = "3"\nmembers = ["libc", "forbidden", "good", "bad", "outer"]\n' >"$dir/Cargo.toml"
     cargo generate-lockfile --quiet --offline --manifest-path "$dir/Cargo.toml"
 
     failed=0
@@ -88,6 +93,8 @@ self_test() {
     expect fail bad
     expect fail good bad
     expect fail missing
+    expect pass outer good
+    expect fail outer
     return "$failed"
 }
 
@@ -96,7 +103,7 @@ case "${1:-}" in
     "")
         # shellcheck disable=SC2086 # $shipped is a word list
         check "$root/Cargo.toml" $shipped
-        echo "runtime dependencies: only {$allowed} allowed, none other found"
+        echo "runtime dependencies: only {$allowed} and the shipped crates allowed, none other found"
         ;;
     *)
         echo "usage: $0 [--self-test]" >&2

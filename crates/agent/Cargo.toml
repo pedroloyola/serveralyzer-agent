@@ -1,0 +1,27 @@
+[package]
+name = "serveralyzer-agent"
+description = "Optional on-server metrics collector for ServerAlyzer Pro: init, sample, uninstall."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# `libc` is the only runtime dependency allowed (CI checks this).
+[dependencies]
+libc = "0.2"
+sabuf = { path = "../sabuf" }
+
+# The workspace lints, except `unsafe_code`: the agent needs a few libc calls that std does not
+# wrap (statvfs, CLOCK_BOOTTIME, alarm). They live in `src/sys.rs`, the one module allowed to use
+# `unsafe`; everywhere else it is still an error.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+cast_possible_truncation = "warn"
+indexing_slicing = "warn"
+undocumented_unsafe_blocks = "warn"
