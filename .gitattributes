@@ -1,0 +1,2 @@
+*.sabuf binary
+vectors/manifest.json text eol=lf

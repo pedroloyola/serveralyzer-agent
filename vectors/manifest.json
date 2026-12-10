@@ -1,0 +1,191 @@
+{
+  "format_version": 1,
+  "file_size": 322624,
+  "capacity": 10080,
+  "full_list_max": 64,
+  "vectors": [
+    {
+      "file": "empty.sabuf",
+      "about": "a new file: header, every slot zero",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 0,
+      "newest_seq": null,
+      "invalid": [],
+      "records": [
+      ]
+    },
+    {
+      "file": "partial.sabuf",
+      "about": "five samples; unknown metrics are flag clear and zero, a known zero is flag set",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 5,
+      "newest_seq": 5,
+      "invalid": [],
+      "records": [
+        {"seq": 1, "slot": 0, "version": 1, "wall_ms": 1796083260000, "boot_s": 660, "cpu": 37, "memory": 2011, "disk": 4321, "load1": 3},
+        {"seq": 2, "slot": 1, "version": 1, "wall_ms": 1796083320000, "boot_s": 720, "cpu": 74, "memory": 2022, "disk": 4321, "load1": 6},
+        {"seq": 3, "slot": 2, "version": 1, "wall_ms": 1796083380000, "boot_s": 780, "cpu": 111, "memory": null, "disk": 4321, "load1": 9},
+        {"seq": 4, "slot": 3, "version": 1, "wall_ms": 1796083440000, "boot_s": 840, "cpu": null, "memory": null, "disk": null, "load1": null},
+        {"seq": 5, "slot": 4, "version": 1, "wall_ms": 1796083500000, "boot_s": 900, "cpu": 10000, "memory": 2055, "disk": 0, "load1": 0}
+      ]
+    },
+    {
+      "file": "wrapped.sabuf",
+      "about": "seq 1 to 10085 written in order: the ring holds 6 to 10085, the newest in slot 4",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 10080,
+      "newest_seq": 10085,
+      "invalid": [],
+      "first_records": [
+        {"seq": 6, "slot": 5, "version": 1, "wall_ms": 1796083560000, "boot_s": 960, "cpu": 222, "memory": 2066, "disk": 4321, "load1": 18},
+        {"seq": 7, "slot": 6, "version": 1, "wall_ms": 1796083620000, "boot_s": 1020, "cpu": 259, "memory": 2077, "disk": 4321, "load1": 21},
+        {"seq": 8, "slot": 7, "version": 1, "wall_ms": 1796083680000, "boot_s": 1080, "cpu": 296, "memory": 2088, "disk": 4321, "load1": 24},
+        {"seq": 9, "slot": 8, "version": 1, "wall_ms": 1796083740000, "boot_s": 1140, "cpu": 333, "memory": 2099, "disk": 4321, "load1": 27},
+        {"seq": 10, "slot": 9, "version": 1, "wall_ms": 1796083800000, "boot_s": 1200, "cpu": 370, "memory": 2110, "disk": 4321, "load1": 30},
+        {"seq": 11, "slot": 10, "version": 1, "wall_ms": 1796083860000, "boot_s": 1260, "cpu": 407, "memory": 2121, "disk": 4321, "load1": 33},
+        {"seq": 12, "slot": 11, "version": 1, "wall_ms": 1796083920000, "boot_s": 1320, "cpu": 444, "memory": 2132, "disk": 4321, "load1": 36},
+        {"seq": 13, "slot": 12, "version": 1, "wall_ms": 1796083980000, "boot_s": 1380, "cpu": 481, "memory": 2143, "disk": 4321, "load1": 39}
+      ],
+      "last_records": [
+        {"seq": 10078, "slot": 10077, "version": 1, "wall_ms": 1796687880000, "boot_s": 605280, "cpu": 2849, "memory": 4858, "disk": 4321, "load1": 634},
+        {"seq": 10079, "slot": 10078, "version": 1, "wall_ms": 1796687940000, "boot_s": 605340, "cpu": 2886, "memory": 4869, "disk": 4321, "load1": 637},
+        {"seq": 10080, "slot": 10079, "version": 1, "wall_ms": 1796688000000, "boot_s": 605400, "cpu": 2923, "memory": 4880, "disk": 4321, "load1": 640},
+        {"seq": 10081, "slot": 0, "version": 1, "wall_ms": 1796688060000, "boot_s": 605460, "cpu": 2960, "memory": 4891, "disk": 4321, "load1": 643},
+        {"seq": 10082, "slot": 1, "version": 1, "wall_ms": 1796688120000, "boot_s": 605520, "cpu": 2997, "memory": 4902, "disk": 4321, "load1": 646},
+        {"seq": 10083, "slot": 2, "version": 1, "wall_ms": 1796688180000, "boot_s": 605580, "cpu": 3034, "memory": 4913, "disk": 4321, "load1": 649},
+        {"seq": 10084, "slot": 3, "version": 1, "wall_ms": 1796688240000, "boot_s": 605640, "cpu": 3071, "memory": 4924, "disk": 4321, "load1": 652},
+        {"seq": 10085, "slot": 4, "version": 1, "wall_ms": 1796688300000, "boot_s": 605700, "cpu": 3108, "memory": 4935, "disk": 4321, "load1": 655}
+      ]
+    },
+    {
+      "file": "clocks.sabuf",
+      "about": "wall clock steps back 1 h at seq 5 and forward 1 day at seq 9; a reboot at seq 7",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 12,
+      "newest_seq": 12,
+      "invalid": [],
+      "records": [
+        {"seq": 1, "slot": 0, "version": 1, "wall_ms": 1796083260000, "boot_s": 660, "cpu": 37, "memory": 2011, "disk": 4321, "load1": 3},
+        {"seq": 2, "slot": 1, "version": 1, "wall_ms": 1796083320000, "boot_s": 720, "cpu": 74, "memory": 2022, "disk": 4321, "load1": 6},
+        {"seq": 3, "slot": 2, "version": 1, "wall_ms": 1796083380000, "boot_s": 780, "cpu": 111, "memory": 2033, "disk": 4321, "load1": 9},
+        {"seq": 4, "slot": 3, "version": 1, "wall_ms": 1796083440000, "boot_s": 840, "cpu": 148, "memory": 2044, "disk": 4321, "load1": 12},
+        {"seq": 5, "slot": 4, "version": 1, "wall_ms": 1796079900000, "boot_s": 900, "cpu": 185, "memory": 2055, "disk": 4321, "load1": 15},
+        {"seq": 6, "slot": 5, "version": 1, "wall_ms": 1796079960000, "boot_s": 960, "cpu": 222, "memory": 2066, "disk": 4321, "load1": 18},
+        {"seq": 7, "slot": 6, "version": 1, "wall_ms": 1796080020000, "boot_s": 25, "cpu": 259, "memory": 2077, "disk": 4321, "load1": 21},
+        {"seq": 8, "slot": 7, "version": 1, "wall_ms": 1796080080000, "boot_s": 85, "cpu": 296, "memory": 2088, "disk": 4321, "load1": 24},
+        {"seq": 9, "slot": 8, "version": 1, "wall_ms": 1796170140000, "boot_s": 145, "cpu": 333, "memory": 2099, "disk": 4321, "load1": 27},
+        {"seq": 10, "slot": 9, "version": 1, "wall_ms": 1796170200000, "boot_s": 205, "cpu": 370, "memory": 2110, "disk": 4321, "load1": 30},
+        {"seq": 11, "slot": 10, "version": 1, "wall_ms": 1796170260000, "boot_s": 265, "cpu": 407, "memory": 2121, "disk": 4321, "load1": 33},
+        {"seq": 12, "slot": 11, "version": 1, "wall_ms": 1796170320000, "boot_s": 325, "cpu": 444, "memory": 2132, "disk": 4321, "load1": 36}
+      ]
+    },
+    {
+      "file": "future-record-version.sabuf",
+      "about": "seq 2 is record version 2 with flag bit 4 set: read for its version 1 fields",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 3,
+      "newest_seq": 3,
+      "invalid": [],
+      "records": [
+        {"seq": 1, "slot": 0, "version": 1, "wall_ms": 1796083260000, "boot_s": 660, "cpu": 37, "memory": 2011, "disk": 4321, "load1": 3},
+        {"seq": 2, "slot": 1, "version": 2, "wall_ms": 1796083320000, "boot_s": 720, "cpu": 74, "memory": 2022, "disk": 4321, "load1": 6},
+        {"seq": 3, "slot": 2, "version": 1, "wall_ms": 1796083380000, "boot_s": 780, "cpu": 111, "memory": 2033, "disk": 4321, "load1": 9}
+      ]
+    },
+    {
+      "file": "corrupt-records.sabuf",
+      "about": "seq 1 to 10 written, then slots 1-7 and 100 damaged one way each; 1, 9, 10 stay valid",
+      "length": 322624,
+      "readable": true,
+      "created_at_ms": 1796083200000,
+      "record_count": 3,
+      "newest_seq": 10,
+      "invalid": [{"slot": 1, "error": "bad_crc"}, {"slot": 2, "error": "bad_crc"}, {"slot": 3, "error": "out_of_range"}, {"slot": 4, "error": "value_without_flag"}, {"slot": 5, "error": "reserved_flags"}, {"slot": 6, "error": "zero_seq"}, {"slot": 7, "error": "wrong_slot"}, {"slot": 100, "error": "not_empty"}],
+      "records": [
+        {"seq": 1, "slot": 0, "version": 1, "wall_ms": 1796083260000, "boot_s": 660, "cpu": 37, "memory": 2011, "disk": 4321, "load1": 3},
+        {"seq": 9, "slot": 8, "version": 1, "wall_ms": 1796083740000, "boot_s": 1140, "cpu": 333, "memory": 2099, "disk": 4321, "load1": 27},
+        {"seq": 10, "slot": 9, "version": 1, "wall_ms": 1796083800000, "boot_s": 1200, "cpu": 370, "memory": 2110, "disk": 4321, "load1": 30}
+      ]
+    },
+    {
+      "file": "truncated.sabuf",
+      "about": "a valid header and records, cut in the middle of the fourth slot",
+      "length": 177,
+      "readable": false,
+      "error": "bad_length"
+    },
+    {
+      "file": "extra-byte.sabuf",
+      "about": "a valid file with one byte appended",
+      "length": 322625,
+      "readable": false,
+      "error": "bad_length"
+    },
+    {
+      "file": "too-short.sabuf",
+      "about": "63 bytes: shorter than the header",
+      "length": 63,
+      "readable": false,
+      "error": "too_short"
+    },
+    {
+      "file": "bad-magic.sabuf",
+      "about": "magic ends in byte 1 instead of 0, CRC valid",
+      "length": 64,
+      "readable": false,
+      "error": "bad_magic"
+    },
+    {
+      "file": "bad-header-crc.sabuf",
+      "about": "one bit of created_at flipped after sealing",
+      "length": 64,
+      "readable": false,
+      "error": "bad_header_crc"
+    },
+    {
+      "file": "format-version-2.sabuf",
+      "about": "format version 2, CRC valid: refused, never guessed",
+      "length": 64,
+      "readable": false,
+      "error": "unsupported_format_version"
+    },
+    {
+      "file": "bad-record-size.sabuf",
+      "about": "record size 48, CRC valid",
+      "length": 64,
+      "readable": false,
+      "error": "bad_record_size"
+    },
+    {
+      "file": "bad-capacity.sabuf",
+      "about": "capacity 10081, CRC valid",
+      "length": 64,
+      "readable": false,
+      "error": "bad_capacity"
+    },
+    {
+      "file": "bad-interval.sabuf",
+      "about": "interval 30 s, CRC valid",
+      "length": 64,
+      "readable": false,
+      "error": "bad_interval"
+    },
+    {
+      "file": "header-reserved.sabuf",
+      "about": "a reserved header byte set, CRC valid",
+      "length": 64,
+      "readable": false,
+      "error": "reserved_not_zero"
+    }
+  ]
+}
