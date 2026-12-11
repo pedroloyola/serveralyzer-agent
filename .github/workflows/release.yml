@@ -40,8 +40,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-build.yml
 
-  # Attaches the binaries checked above. If the tag has no release yet (pushed from git), it makes
-  # a draft for the maintainer to read and publish; it never publishes one itself, and never
+  # Attaches the binaries checked above. If the tag has no release yet, draft or published, it
+  # makes a draft for the maintainer to read and publish; it never publishes one itself, and never
   # replaces a file already attached.
   upload:
     name: upload
@@ -66,10 +66,17 @@ jobs:
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
+      # Looked up in the list of releases, which has drafts too: getting a release by its tag does
+      # not return a draft, and a second run would then make a second draft.
       - name: Attach to the release
         working-directory: dist
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          ids=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .id')
+          echo "releases for $TAG: ${ids:-none}"
+          if [ "$(printf '%s\n' "$ids" | grep -c .)" -gt 1 ]; then
+            echo "more than one release for $TAG; attach by hand" >&2
+            exit 1
+          elif [ -n "$ids" ]; then
             gh release upload "$TAG" serveralyzer-agent-* SHA256SUMS
           else
             gh release create "$TAG" --draft --verify-tag --title "$TAG" \
