@@ -84,7 +84,9 @@ any metric. Nothing can lift it, and it lasts until the process ends.
    is skipped. Once the kernel has said it has Landlock, any failure is `sandbox`.
 2. `no_new_privs`, then a seccomp filter. A syscall made for another architecture (such as
    i386 on x86_64) ends the process; on x86_64 an x32 syscall fails with `EPERM`, refused before
-   its number is compared. `write` is allowed on fd 1 and 2 only. The calls in `ALLOWED` in
+   its number is compared. `write` is allowed on fd 1 and 2 only, and `fcntl` only as
+   `fcntl(fd, F_SETFD, FD_CLOEXEC)`, which the static musl build's `open` makes after
+   `O_CLOEXEC`; both compare whole 64-bit arguments. The calls in `ALLOWED` in
    `crates/agent/src/sandbox.rs` are allowed; a unit test pins that list per architecture.
    Every other call fails with `EPERM`: `socket`, `socketpair`, `connect`, `io_uring_setup`,
    `execve`, `ptrace`, `kill` and any syscall a later kernel adds. If the filter cannot be
@@ -108,9 +110,11 @@ exactly when the kernel answers the Landlock version query; on the GitHub runner
 `SERVERALYZER_AGENT_REQUIRE_LANDLOCK=1` makes the Landlock tests fail instead of skipping, and a
 step requires `init` to print `sandbox: seccomp landlock`. It also runs both commands under
 `strace -f` (`scripts/check-syscalls.sh`) and fails on any socket-family or `io_uring` call and on
-any call refused inside the sandbox. A unit test runs the seccomp program through a classic BPF
-interpreter over every syscall number from 0 to 2047, and checks that it fails without the
-architecture check, the x32 check or the jump for one allowed number.
+any call refused inside the sandbox, both for the host's own build and for the static musl
+binaries that ship (docs/release.md), each on its own architecture. A unit test runs the seccomp
+program through a classic BPF interpreter over every syscall number from 0 to 2047 and the
+`write` and `fcntl` arguments, and checks that it fails without the architecture check, the x32
+check, the `fcntl` block, the jump for one allowed number or a high-word compare.
 
 ## Metrics
 

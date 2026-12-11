@@ -24,12 +24,13 @@ pub enum Landlock {
 }
 
 /// The syscalls the agent makes once it is in the sandbox, by name for the test that pins them.
-/// `write` is allowed on stdout and stderr only, so it is checked apart from these. A plain run
-/// shows most of them under `strace` (`scripts/check-syscalls.sh`); the rest are paths a plain run
-/// does not take: removing the file when `init` runs out of disk (`unlink` on x86_64, `unlinkat`),
-/// `fstat` and `newfstatat` where the kernel has no `statx`, the allocator growing or giving back
-/// memory (`brk`, `mremap`, `madvise`), `clock_gettime` where the vDSO is missing, and
-/// `rt_sigreturn` after a signal.
+/// `write` is allowed on stdout and stderr only, and `fcntl` only to set close-on-exec (musl's
+/// `open` does it again after `O_CLOEXEC`), so those two are checked apart from these. A plain
+/// run shows most of them under `strace` (`scripts/check-syscalls.sh`); the rest are paths a
+/// plain run does not take: removing the file when `init` runs out of disk (`unlink` on x86_64,
+/// `unlinkat`), `fstat` and `newfstatat` where the kernel has no `statx`, the allocator growing
+/// or giving back memory (`brk`, `mremap`, `madvise`), `clock_gettime` where the vDSO is missing,
+/// and `rt_sigreturn` after a signal.
 const ALLOWED: &[(&str, libc::c_long)] = &[
     ("read", libc::SYS_read),
     ("close", libc::SYS_close),
@@ -87,6 +88,10 @@ const DATA_NR: u32 = 0;
 const DATA_ARCH: u32 = 4;
 const DATA_ARG0_LO: u32 = 16;
 const DATA_ARG0_HI: u32 = 20;
+const DATA_ARG1_LO: u32 = 24;
+const DATA_ARG1_HI: u32 = 28;
+const DATA_ARG2_LO: u32 = 32;
+const DATA_ARG2_HI: u32 = 36;
 
 const RET_ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 const RET_EPERM: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM.cast_unsigned();
@@ -111,8 +116,8 @@ fn nr(n: libc::c_long) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The seccomp program: refuse a foreign ABI, allow `write` on fd 1 and 2 and the [`ALLOWED`]
-/// syscalls, and fail everything else with `EPERM`.
+/// The seccomp program: refuse a foreign ABI, allow `write` on fd 1 and 2, `fcntl(fd, F_SETFD,
+/// FD_CLOEXEC)` and the [`ALLOWED`] syscalls, and fail everything else with `EPERM`.
 fn filter() -> Vec<libc::sock_filter> {
     let mut p = vec![
         stmt(BPF_LD_W_ABS, DATA_ARCH),
@@ -133,6 +138,21 @@ fn filter() -> Vec<libc::sock_filter> {
         stmt(BPF_LD_W_ABS, DATA_ARG0_LO),
         jump(BPF_JMP_JEQ_K, 1, 2, 0),
         jump(BPF_JMP_JEQ_K, 2, 1, 0),
+        stmt(BPF_RET_K, RET_EPERM),
+        stmt(BPF_RET_K, RET_ALLOW),
+    ]);
+    // fcntl(fd, F_SETFD, FD_CLOEXEC) on any fd, both 64-bit arguments compared: musl's `open`
+    // sets close-on-exec again after `O_CLOEXEC`, for kernels that ignore the flag. Nothing else.
+    p.extend([
+        jump(BPF_JMP_JEQ_K, nr(libc::SYS_fcntl), 0, 10),
+        stmt(BPF_LD_W_ABS, DATA_ARG1_HI),
+        jump(BPF_JMP_JEQ_K, 0, 0, 6),
+        stmt(BPF_LD_W_ABS, DATA_ARG1_LO),
+        jump(BPF_JMP_JEQ_K, libc::F_SETFD.cast_unsigned(), 0, 4),
+        stmt(BPF_LD_W_ABS, DATA_ARG2_HI),
+        jump(BPF_JMP_JEQ_K, 0, 0, 2),
+        stmt(BPF_LD_W_ABS, DATA_ARG2_LO),
+        jump(BPF_JMP_JEQ_K, libc::FD_CLOEXEC.cast_unsigned(), 1, 0),
         stmt(BPF_RET_K, RET_EPERM),
         stmt(BPF_RET_K, RET_ALLOW),
     ]);
@@ -291,6 +311,8 @@ mod tests {
         nr: u32,
         arch: u32,
         arg0: u64,
+        arg1: u64,
+        arg2: u64,
     }
 
     impl Data {
@@ -299,16 +321,24 @@ mod tests {
                 nr,
                 arch: AUDIT_ARCH,
                 arg0: 0,
+                arg1: 0,
+                arg2: 0,
             }
         }
 
         /// The 32-bit word at `offset`, as `BPF_LD | BPF_W | BPF_ABS` loads it (little-endian).
         fn word(self, offset: u32) -> Result<u32, String> {
+            let lo = |arg: u64| u32::try_from(arg & 0xFFFF_FFFF).unwrap_or_default();
+            let hi = |arg: u64| u32::try_from(arg >> 32).unwrap_or_default();
             match offset {
                 DATA_NR => Ok(self.nr),
                 DATA_ARCH => Ok(self.arch),
-                DATA_ARG0_LO => Ok(u32::try_from(self.arg0 & 0xFFFF_FFFF).unwrap_or_default()),
-                DATA_ARG0_HI => Ok(u32::try_from(self.arg0 >> 32).unwrap_or_default()),
+                DATA_ARG0_LO => Ok(lo(self.arg0)),
+                DATA_ARG0_HI => Ok(hi(self.arg0)),
+                DATA_ARG1_LO => Ok(lo(self.arg1)),
+                DATA_ARG1_HI => Ok(hi(self.arg1)),
+                DATA_ARG2_LO => Ok(lo(self.arg2)),
+                DATA_ARG2_HI => Ok(hi(self.arg2)),
                 _ => Err(format!("load from offset {offset}")),
             }
         }
@@ -409,6 +439,30 @@ mod tests {
                 want,
             )?;
         }
+
+        let fcntl = nr(libc::SYS_fcntl);
+        let setfd = u64::from(libc::F_SETFD.cast_unsigned());
+        let cloexec = u64::from(libc::FD_CLOEXEC.cast_unsigned());
+        for (cmd, arg, want) in [
+            (setfd, cloexec, RET_ALLOW),
+            (setfd, 0, RET_EPERM),
+            (setfd, cloexec + (1 << 32), RET_EPERM),
+            (setfd + (1 << 32), cloexec, RET_EPERM),
+            (u64::from(libc::F_SETFL.cast_unsigned()), cloexec, RET_EPERM),
+            (u64::from(libc::F_DUPFD.cast_unsigned()), cloexec, RET_EPERM),
+            (u64::from(libc::F_SETLK.cast_unsigned()), cloexec, RET_EPERM),
+        ] {
+            expect(
+                &format!("fcntl cmd {cmd:#x} arg {arg:#x}"),
+                Data {
+                    arg0: 4,
+                    arg1: cmd,
+                    arg2: arg,
+                    ..Data::call(fcntl)
+                },
+                want,
+            )?;
+        }
         Ok(())
     }
 
@@ -417,28 +471,98 @@ mod tests {
         check(&filter()).unwrap();
     }
 
-    /// Each part of the filter is needed: `check` fails once it is gone.
+    fn same(a: &libc::sock_filter, b: &libc::sock_filter) -> bool {
+        (a.code, a.jt, a.jf, a.k) == (b.code, b.jt, b.jf, b.k)
+    }
+
+    /// Each part of the filter is needed: `check` fails once it is gone. The parts are found by
+    /// index and checked to be what the test means to remove, since a search by value can match
+    /// another instruction (on x86_64 `read` is 0, like the `write` high-word compare).
     #[test]
     #[allow(clippy::indexing_slicing)]
     fn the_check_catches_a_filter_missing_a_part() {
         let full = filter();
-        let first_allowed = full
-            .iter()
-            .position(|ins| ins.code == BPF_JMP_JEQ_K && ins.k == nr(ALLOWED[0].1))
-            .unwrap();
-        let mut mutants = vec![
+        let count = ALLOWED.len();
+        // The list sits right before the final EPERM and ALLOW, the `fcntl` block (11) right
+        // before it and the `write` block (8) before that.
+        let list = full.len() - count - 2;
+        let fcntl = list - 11;
+        let write = fcntl - 8;
+        let entry = |i: usize| {
+            let to_allow = u8::try_from(count - i).unwrap();
+            jump(BPF_JMP_JEQ_K, nr(ALLOWED[i].1), to_allow, 0)
+        };
+        assert!(same(&full[list], &entry(0)), "first allowlist entry");
+        assert!(
+            same(&full[list + count - 1], &entry(count - 1)),
+            "last entry"
+        );
+        assert!(
+            same(&full[write + 2], &jump(BPF_JMP_JEQ_K, 0, 0, 3)),
+            "write high word"
+        );
+        let fcntl_nr = jump(BPF_JMP_JEQ_K, nr(libc::SYS_fcntl), 0, 10);
+        assert!(same(&full[fcntl], &fcntl_nr), "fcntl number");
+        assert!(
+            same(&full[fcntl + 2], &jump(BPF_JMP_JEQ_K, 0, 0, 6)),
+            "fcntl cmd high word"
+        );
+        assert!(
+            same(&full[fcntl + 6], &jump(BPF_JMP_JEQ_K, 0, 0, 2)),
+            "fcntl arg high word"
+        );
+        assert!(
+            same(&full[1], &jump(BPF_JMP_JEQ_K, AUDIT_ARCH, 1, 0)),
+            "arch check"
+        );
+        // An instruction that never matches and never jumps, so nothing else moves.
+        let never = jump(BPF_JMP_JEQ_K, 0x7FFF_FFFF, 0, 0);
+        let replaced = |at: usize| {
+            let mut p = full.clone();
+            p[at] = never;
+            p
+        };
+
+        // Removed outright: the check must fail. Removing an entry also shifts the jumps after
+        // it, so it fails for more than one reason.
+        let removed = vec![
             ("arch check", full[3..].to_vec()),
             (
-                "one allowlist jump",
-                [&full[..first_allowed], &full[first_allowed + 1..]].concat(),
+                "first allowlist jump",
+                [&full[..list], &full[list + 1..]].concat(),
             ),
+            ("fcntl block", [&full[..fcntl], &full[list..]].concat()),
         ];
-        if cfg!(target_arch = "x86_64") {
-            mutants.push(("x32 block", [&full[..4], &full[6..]].concat()));
-        }
-        for (part, mutant) in mutants {
+        #[cfg(target_arch = "x86_64")]
+        let removed = {
+            assert!(
+                same(&full[4], &jump(BPF_JMP_JGE_K, X32_SYSCALL_BIT, 0, 1)),
+                "x32"
+            );
+            let mut removed = removed;
+            removed.push(("x32 block", [&full[..4], &full[6..]].concat()));
+            removed
+        };
+        for (part, mutant) in removed {
             assert!(check(&mutant).is_err(), "check passes without the {part}");
         }
+
+        // Neutralised in place, nothing else moving: the check must fail on that part alone.
+        let fail_on = |at: usize, want: String| {
+            let got = check(&replaced(at)).unwrap_err();
+            assert!(
+                got.starts_with(&want),
+                "instruction {at}: {got}, want {want}…"
+            );
+        };
+        fail_on(list, format!("nr {}:", nr(ALLOWED[0].1)));
+        fail_on(
+            list + count - 1,
+            format!("nr {}:", nr(ALLOWED[count - 1].1)),
+        );
+        fail_on(write + 2, "write fd 0x100000001:".into());
+        fail_on(fcntl + 2, "fcntl cmd 0x100000002 ".into());
+        fail_on(fcntl + 6, "fcntl cmd 0x2 arg 0x100000001:".into());
     }
 
     #[test]
@@ -521,8 +645,17 @@ mod tests {
                 eperm(libc::SYS_write, 0, 0, 0),
                 eperm(libc::SYS_write, 3, 0, 0),
                 eperm(libc::SYS_write, 1 + (1 << 32), 0, 0),
+                // fcntl only to set close-on-exec.
+                eperm(libc::SYS_fcntl, 2, libc::c_long::from(libc::F_SETFL), 0),
+                eperm(libc::SYS_fcntl, 2, libc::c_long::from(libc::F_DUPFD), 3),
                 // Allowed calls go through.
                 sys::raw_syscall(libc::SYS_write, 2, 0, 0) == Ok(0),
+                sys::raw_syscall(
+                    libc::SYS_fcntl,
+                    2,
+                    libc::c_long::from(libc::F_SETFD),
+                    libc::c_long::from(libc::FD_CLOEXEC),
+                ) == Ok(0),
                 sys::raw_syscall(libc::SYS_close, -1, 0, 0) == Err(libc::EBADF),
             ];
             let mut failed = 0;

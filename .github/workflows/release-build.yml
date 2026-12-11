@@ -1,0 +1,131 @@
+name: Release build
+
+# The release binaries, built the way docs/release.md describes, by CI on every pull request and by
+# the release workflow on a tag: the same steps, so what ships is what was checked. Runs only when
+# called; the caller grants it nothing beyond reading the repository.
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # Both targets are cross-built on x86_64 Linux: the aarch64 bytes depend on the build host's
+  # architecture, so x86_64 is the one canonical host. Each runner builds twice, the second time
+  # from a copy of the checkout in another folder, and both builds must match byte for byte.
+  build:
+    name: build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    container:
+      image: rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # git from the image's own apt sources, before checkout, so the checkout is a repository and
+      # the build reads SOURCE_DATE_EPOCH from the commit.
+      - name: git
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup show active-toolchain && rustc --version --verbose && cargo --version
+
+      - name: Build
+        run: scripts/build-release.sh dist
+
+      - name: Build again elsewhere
+        run: |
+          second=$(mktemp -d)/elsewhere
+          cp -a . "$second"
+          rm -rf "$second/dist"
+          "$second/scripts/build-release.sh" "$RUNNER_TEMP/dist-again"
+          diff dist/SHA256SUMS "$RUNNER_TEMP/dist-again/SHA256SUMS"
+          for f in dist/serveralyzer-agent-*; do
+            cmp "$f" "$RUNNER_TEMP/dist-again/${f#dist/}"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.runner }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  reproducible:
+    name: reproducible
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dists
+
+      - name: Same bytes on both runners
+        run: |
+          cat dists/dist-ubuntu-24.04/SHA256SUMS
+          diff dists/dist-ubuntu-24.04/SHA256SUMS dists/dist-ubuntu-22.04/SHA256SUMS
+          (cd dists/dist-ubuntu-22.04 && sha256sum -c SHA256SUMS)
+
+  # The binaries that ship, run on their own architecture: the seccomp allowlist must cover what
+  # static musl calls, and the sandbox line the app parses must show both layers on.
+  syscalls:
+    name: musl syscalls (${{ matrix.runner }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    container:
+      image: rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-ubuntu-24.04
+          path: dist
+
+      # Artifacts lose the executable bit.
+      - name: Binary for this architecture
+        run: |
+          set -- dist/serveralyzer-agent-*-"$(uname -m)"-unknown-linux-musl
+          [ -f "$1" ] || { echo "no binary for $(uname -m)" >&2; exit 1; }
+          chmod +x "$1"
+          echo "BIN=$1" >>"$GITHUB_ENV"
+          (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+
+      - name: Syscalls under strace
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends strace
+          scripts/check-syscalls.sh "$BIN"
+
+      - name: Landlock is on
+        run: |
+          echo "kernel: $(uname -r)"
+          home=$(mktemp -d)
+          env -i HOME="$home" "$BIN" init >"$home/out"
+          echo "init: $(cat "$home/out")"
+          printf 'sandbox: seccomp landlock\n' | cmp - "$home/out"

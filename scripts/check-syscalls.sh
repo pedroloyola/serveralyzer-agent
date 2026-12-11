@@ -1,15 +1,22 @@
 #!/bin/sh
-# Runs the release binary's `init` and `sample` under `strace -f` in a fresh $HOME and fails if
-# either makes any socket-family or io_uring call, if the seccomp filter is not installed, or if
-# any call after it is refused (EPERM from seccomp, EACCES from Landlock): the allowlist in
+# Runs the agent's `init` and `sample` under `strace -f` in a fresh $HOME and fails if either
+# makes any socket-family or io_uring call, if the seccomp filter is not installed, or if any call
+# after it is refused (EPERM from seccomp, EACCES from Landlock): the allowlist in
 # crates/agent/src/sandbox.rs would then be missing a call the agent makes. Needs `strace`.
 #
-# usage: scripts/check-syscalls.sh
+# With no argument it builds and checks this host's release binary (glibc). Given a binary, it
+# checks that one instead: CI passes the static musl binaries that ship (scripts/build-release.sh).
+#
+# usage: scripts/check-syscalls.sh [binary]
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-cargo build --locked --release --quiet --manifest-path "$root/Cargo.toml" -p serveralyzer-agent
-bin="${CARGO_TARGET_DIR:-$root/target}/release/serveralyzer-agent"
+if [ $# -ge 1 ]; then
+    bin=$1
+else
+    cargo build --locked --release --quiet --manifest-path "$root/Cargo.toml" -p serveralyzer-agent
+    bin="${CARGO_TARGET_DIR:-$root/target}/release/serveralyzer-agent"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

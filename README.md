@@ -10,13 +10,17 @@ SSH session it already uses.
 
 - `docs/file-format.md`: the `samples.sabuf` format, the contract between the agent and the app.
 - `docs/agent.md`: the binary's commands, folder, sandbox, metrics and failure codes.
+- `docs/release.md`: the reproducible release build and how to verify it.
 - `crates/agent`: the `serveralyzer-agent` binary: `init`, `sample`, `uninstall`.
 - `crates/sabuf`: reader and writer of that format. No dependencies.
 - `tools/gen-vectors`: generates the golden vectors in `vectors/`; `--check` verifies them.
 - `vectors/`: golden files every reader must pass, described in `vectors/manifest.json`.
 
 `init` and `sample` run in a sandbox: a seccomp allowlist that refuses every other syscall, and
-Landlock where the kernel has it. The reproducible release build comes in a later change.
+Landlock where the kernel has it.
+
+Releases are static musl binaries for x86_64 and aarch64 Linux, built reproducibly, with their
+SHA-256 sums: `docs/release.md` says how to check one and how to build the same bytes yourself.
 
 ## Build and test
 
