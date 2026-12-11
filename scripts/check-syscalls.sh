@@ -25,10 +25,10 @@ mkdir "$work/home"
 status=0
 for command in init sample; do
     trace="$work/$command.trace"
+    # A failed run is still traced to the end: what the filter refused is in the trace.
     if ! env -i HOME="$work/home" strace -f -qq -o "$trace" "$bin" "$command" >"$work/out" 2>&1; then
         echo "$command: exited non-zero: $(cat "$work/out")" >&2
         status=1
-        continue
     fi
     # One line per call: "PID name(args) = result". Drop the PID.
     sed 's/^[0-9]* *//' "$trace" >"$work/calls"
@@ -43,8 +43,8 @@ for command in init sample; do
         continue
     fi
     after=$(sed '1,/^seccomp(SECCOMP_SET_MODE_FILTER/d' "$work/calls")
-    if ! printf '%s\n' "$after" | grep -q '^openat('; then
-        echo "$command: no openat after the filter; is the trace complete?" >&2
+    if ! printf '%s\n' "$after" | grep -qE '^(openat|open)\('; then
+        echo "$command: no open or openat after the filter; is the trace complete?" >&2
         status=1
     fi
     if printf '%s\n' "$after" | grep -E '= -1 (EPERM|EACCES)'; then
