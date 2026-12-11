@@ -246,6 +246,9 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
+    /// Set in CI: the Landlock test fails instead of skipping where the kernel has no Landlock.
+    const REQUIRE_LANDLOCK: &str = "SERVERALYZER_AGENT_REQUIRE_LANDLOCK";
+
     /// A fresh folder under the system temp folder, removed on drop.
     struct TempDir(PathBuf);
 
@@ -280,6 +283,162 @@ mod tests {
         )?;
         let _ = sys::raw_syscall(libc::SYS_close, fd, 0, 0);
         Ok(())
+    }
+
+    /// The `struct seccomp_data` fields the filter reads.
+    #[derive(Clone, Copy)]
+    struct Data {
+        nr: u32,
+        arch: u32,
+        arg0: u64,
+    }
+
+    impl Data {
+        fn call(nr: u32) -> Self {
+            Self {
+                nr,
+                arch: AUDIT_ARCH,
+                arg0: 0,
+            }
+        }
+
+        /// The 32-bit word at `offset`, as `BPF_LD | BPF_W | BPF_ABS` loads it (little-endian).
+        fn word(self, offset: u32) -> Result<u32, String> {
+            match offset {
+                DATA_NR => Ok(self.nr),
+                DATA_ARCH => Ok(self.arch),
+                DATA_ARG0_LO => Ok(u32::try_from(self.arg0 & 0xFFFF_FFFF).unwrap_or_default()),
+                DATA_ARG0_HI => Ok(u32::try_from(self.arg0 >> 32).unwrap_or_default()),
+                _ => Err(format!("load from offset {offset}")),
+            }
+        }
+    }
+
+    /// Runs a classic BPF program over `data` as the kernel would, knowing only the opcodes the
+    /// filter uses. Returns the action and how many instructions ran; a jump out of the program
+    /// or a program that ends without returning is an error, as the kernel's checker refuses it.
+    fn run(program: &[libc::sock_filter], data: Data) -> Result<(u32, usize), String> {
+        let mut acc = 0u32;
+        let mut pc = 0usize;
+        for steps in 1..=program.len() {
+            let ins = program
+                .get(pc)
+                .ok_or_else(|| format!("pc {pc} is past the end"))?;
+            pc += 1;
+            let skip = |taken: bool| usize::from(if taken { ins.jt } else { ins.jf });
+            match ins.code {
+                BPF_LD_W_ABS => acc = data.word(ins.k)?,
+                BPF_JMP_JEQ_K => pc += skip(acc == ins.k),
+                #[cfg(target_arch = "x86_64")]
+                BPF_JMP_JGE_K => pc += skip(acc >= ins.k),
+                BPF_RET_K => return Ok((ins.k, steps)),
+                code => return Err(format!("opcode {code:#x}")),
+            }
+        }
+        Err("ran off the end".into())
+    }
+
+    /// What the filter must do, as `Err` naming the first case it gets wrong.
+    fn check(program: &[libc::sock_filter]) -> Result<(), String> {
+        let action = |data: Data| run(program, data).map(|(action, _)| action);
+        let expect = |what: &str, data: Data, want: u32| match action(data)? {
+            got if got == want => Ok(()),
+            got => Err(format!("{what}: {got:#x}, want {want:#x}")),
+        };
+
+        // Any other ABI on this machine ends the process, whatever the number.
+        for arch in [
+            0,
+            0x4000_0003,
+            0x4000_0028,
+            0xC000_003E,
+            0xC000_00B7,
+            u32::MAX,
+        ] {
+            if arch == AUDIT_ARCH {
+                continue;
+            }
+            for nr in [0, nr(libc::SYS_read), nr(libc::SYS_write), 11] {
+                expect(
+                    &format!("arch {arch:#x} nr {nr}"),
+                    Data {
+                        arch,
+                        ..Data::call(nr)
+                    },
+                    RET_KILL,
+                )?;
+            }
+        }
+
+        let allowed: Vec<u32> = ALLOWED.iter().map(|&(_, n)| nr(n)).collect();
+        for n in (0..=2047).chain([u32::MAX]) {
+            let want = if allowed.contains(&n) {
+                RET_ALLOW
+            } else {
+                RET_EPERM
+            };
+            expect(&format!("nr {n}"), Data::call(n), want)?;
+        }
+
+        // The x32 ABI is refused by its own check, before the number is compared with any
+        // allowed one: that is the only way removing the check shows, since no x32 number
+        // equals a native one.
+        #[cfg(target_arch = "x86_64")]
+        for n in (0..=2047).map(|n| n | X32_SYSCALL_BIT) {
+            match run(program, Data::call(n))? {
+                (RET_EPERM, steps) if steps <= 5 => {}
+                got => return Err(format!("x32 nr {n:#x}: {got:?}, want EPERM within 5")),
+            }
+        }
+
+        let write = nr(libc::SYS_write);
+        for (fd, want) in [
+            (1, RET_ALLOW),
+            (2, RET_ALLOW),
+            (0, RET_EPERM),
+            (3, RET_EPERM),
+            (1 + (1 << 32), RET_EPERM),
+            (2 << 32, RET_EPERM),
+        ] {
+            expect(
+                &format!("write fd {fd:#x}"),
+                Data {
+                    arg0: fd,
+                    ..Data::call(write)
+                },
+                want,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_filter_does_what_it_says() {
+        check(&filter()).unwrap();
+    }
+
+    /// Each part of the filter is needed: `check` fails once it is gone.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn the_check_catches_a_filter_missing_a_part() {
+        let full = filter();
+        let first_allowed = full
+            .iter()
+            .position(|ins| ins.code == BPF_JMP_JEQ_K && ins.k == nr(ALLOWED[0].1))
+            .unwrap();
+        let mut mutants = vec![
+            ("arch check", full[3..].to_vec()),
+            (
+                "one allowlist jump",
+                [&full[..first_allowed], &full[first_allowed + 1..]].concat(),
+            ),
+        ];
+        if cfg!(target_arch = "x86_64") {
+            mutants.push(("x32 block", [&full[..4], &full[6..]].concat()));
+        }
+        for (part, mutant) in mutants {
+            assert!(check(&mutant).is_err(), "check passes without the {part}");
+        }
     }
 
     #[test]
@@ -384,6 +543,10 @@ mod tests {
         fs::create_dir_all(&inside).unwrap();
         let dir = File::open(&inside).unwrap();
         let Some(ruleset) = ruleset(&dir).unwrap() else {
+            assert!(
+                std::env::var_os(REQUIRE_LANDLOCK).is_none(),
+                "{REQUIRE_LANDLOCK} is set but this kernel has no Landlock"
+            );
             eprintln!("no Landlock in this kernel: skipped");
             return;
         };

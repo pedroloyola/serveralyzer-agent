@@ -82,23 +82,35 @@ any metric. Nothing can lift it, and it lasts until the process ends.
    creating, truncating and removing regular files; and reading `/proc/stat`, `/proc/meminfo` and
    `/proc/loadavg`. Where the kernel has no Landlock, or a container refuses the call, this step
    is skipped. Once the kernel has said it has Landlock, any failure is `sandbox`.
-2. `no_new_privs`, then a seccomp filter. A syscall through another ABI (i386, x32) ends the
-   process. `write` is allowed on fd 1 and 2 only. The calls in `ALLOWED` in
+2. `no_new_privs`, then a seccomp filter. A syscall made for another architecture (such as
+   i386 on x86_64) ends the process; on x86_64 an x32 syscall fails with `EPERM`, refused before
+   its number is compared. `write` is allowed on fd 1 and 2 only. The calls in `ALLOWED` in
    `crates/agent/src/sandbox.rs` are allowed; a unit test pins that list per architecture.
    Every other call fails with `EPERM`: `socket`, `socketpair`, `connect`, `io_uring_setup`,
    `execve`, `ptrace`, `kill` and any syscall a later kernel adds. If the filter cannot be
    installed, the command fails with `sandbox` before reading or writing anything; `init` may
-   have created the empty folder.
+   have created the empty folder. The `seccomp` syscall needs Linux 3.17 or later, so on an
+   older kernel `init` and `sample` always fail with `sandbox`.
 
-After entering it, `init` prints one line on stdout, once `samples.sabuf` is in place:
+When it succeeds, `init` prints exactly one of these lines on stdout, ending in `\n`, and nothing
+else on stdout or stderr. The app compares the whole line, so this is a contract: changing a
+line, adding one or printing anything more breaks it.
 
 | Line | Meaning |
 |---|---|
-| `sandbox: seccomp landlock` | both are on |
-| `sandbox: seccomp` | the kernel has no Landlock; seccomp is on |
+| `sandbox: seccomp landlock` | seccomp and Landlock are on |
+| `sandbox: seccomp` | seccomp is on; Landlock is not, because the kernel has no Landlock, has it turned off, or a container refuses the call (`ENOSYS`, `EOPNOTSUPP` or `EPERM` from the version query) |
 
-`sample` prints nothing. CI runs both commands under `strace -f` (`scripts/check-syscalls.sh`) and
-fails on any socket-family or `io_uring` call and on any call refused inside the sandbox.
+`sample` prints nothing on success. A failure prints only its line on stderr (see Failures).
+
+CI checks this from three sides: CLI tests pin both lines byte for byte, and require the first
+exactly when the kernel answers the Landlock version query; on the GitHub runners
+`SERVERALYZER_AGENT_REQUIRE_LANDLOCK=1` makes the Landlock tests fail instead of skipping, and a
+step requires `init` to print `sandbox: seccomp landlock`. It also runs both commands under
+`strace -f` (`scripts/check-syscalls.sh`) and fails on any socket-family or `io_uring` call and on
+any call refused inside the sandbox. A unit test runs the seccomp program through a classic BPF
+interpreter over every syscall number from 0 to 2047, and checks that it fails without the
+architecture check, the x32 check or the jump for one allowed number.
 
 ## Metrics
 

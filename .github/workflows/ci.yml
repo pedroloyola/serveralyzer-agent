@@ -30,6 +30,8 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       RUSTFLAGS: -D warnings
+      # The Landlock tests fail instead of skipping: the runners' kernels have Landlock.
+      SERVERALYZER_AGENT_REQUIRE_LANDLOCK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,3 +65,14 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends strace
           scripts/check-syscalls.sh
+
+      # The line the app parses. On these runners both layers must be on.
+      - name: Landlock is on
+        run: |
+          echo "kernel: $(uname -r)"
+          echo "lsm: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unreadable)"
+          cargo build --locked --release --quiet -p serveralyzer-agent
+          home=$(mktemp -d)
+          env -i HOME="$home" target/release/serveralyzer-agent init >"$home/out"
+          echo "init: $(cat "$home/out")"
+          printf 'sandbox: seccomp landlock\n' | cmp - "$home/out"

@@ -284,6 +284,38 @@ fn no_seccomp_means_no_sample() {
     );
 }
 
+/// Whether this kernel, as this process sees it, has Landlock: the query the agent makes.
+fn kernel_has_landlock() -> bool {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    // SAFETY: with a null attribute and size 0 the kernel reads no memory; it returns the ABI
+    // version or fails.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    abi >= 1
+}
+
+#[test]
+fn init_says_landlock_exactly_when_the_kernel_has_it() {
+    let has = kernel_has_landlock();
+    assert!(
+        has || std::env::var_os("SERVERALYZER_AGENT_REQUIRE_LANDLOCK").is_none(),
+        "SERVERALYZER_AGENT_REQUIRE_LANDLOCK is set but this kernel has no Landlock"
+    );
+    let h = Home::new("landlockline");
+    let want = if has {
+        "sandbox: seccomp landlock\n"
+    } else {
+        "sandbox: seccomp\n"
+    };
+    assert_eq!(inited(&h.run(&["init"])), want);
+}
+
 #[test]
 fn no_landlock_still_samples_under_seccomp() {
     let h = Home::new("nolandlock");
