@@ -20,7 +20,10 @@ chmod +x serveralyzer-agent-*
 
 `scripts/build-release.sh <output folder>` builds both targets and writes the binaries and
 `SHA256SUMS`. Run it in the image CI uses, on x86_64 (Docker on an arm64 machine emulates it with
-`--platform linux/amd64`):
+`--platform linux/amd64`). On any other host the script stops, since the aarch64 bytes would
+differ; `SERVERALYZER_BUILD_ANY_HOST=1` builds anyway, with a warning. CI runs this recipe on
+every pull request, from the checked-out commit rather than a fresh clone, and compares its
+`SHA256SUMS`:
 
 ```sh
 git clone https://github.com/pedroloyola/serveralyzer-agent
@@ -44,6 +47,9 @@ The image has no git, so the commit time is passed in; outside it the script rea
   target-feature=+crt-static`), so no system linker or C library takes part, and no build ID.
 - `--remap-path-prefix` for the checkout and the Cargo home, so the folder the build ran in
   leaves no trace. The only paths left are those of the prebuilt standard library.
+- The script sets these flags itself and clears what the environment could set instead:
+  `RUSTFLAGS` variants, the build target, `CARGO_PROFILE_RELEASE_*` and rustc wrappers. Cargo
+  config files you add yourself still count.
 - `SOURCE_DATE_EPOCH` set to the commit time. Nothing in the binary reads the clock at build time
   today; it is set so nothing ever can.
 - The release profile in `Cargo.toml`: one codegen unit, LTO, `panic = "abort"`, stripped.
@@ -56,16 +62,23 @@ is arm64 itself, so x86_64 is the one host the published sums hold for.
 On every pull request and on a tag (`.github/workflows/release-build.yml`):
 
 - Two x86_64 runners (Ubuntu 24.04 and 22.04) each build twice, the second time from a copy in
-  another folder; the two builds must match, and so must the two runners' `SHA256SUMS`.
+  another folder and with another Cargo home; the two builds must match, and so must the two
+  runners' `SHA256SUMS`. Both runners build in the same pinned image, so this shows the build
+  does not depend on the host (its kernel and machine), not that it would match on another
+  distribution.
+- The docker recipe above, run on a third runner from a mount at `/src`, must give the same
+  `SHA256SUMS`.
 - The binaries run on their own architecture (x86_64 and arm64 runners) under `strace`
   (`scripts/check-syscalls.sh <binary>`): no socket or `io_uring` call, nothing refused by the
   sandbox, and `init` prints `sandbox: seccomp landlock`.
 
 ## Making a release
 
-The maintainer tags a commit on `main` as `v<version>`, matching `version` in `Cargo.toml`, and
-pushes the tag, or creates the release with that tag on GitHub. `.github/workflows/release.yml`
-runs only on a `v*` tag: it checks the tag, runs the build and checks above, and attaches the
-x86_64 runner's binaries and `SHA256SUMS` to the tag's release. If the tag has no release yet, it
-creates a draft; it never publishes a release and never replaces a file already attached. Every
-job reads the repository only, except that last one, which can write releases and nothing else.
+The expected flow: the maintainer tags a commit on `main` as `v<version>`, matching `version` in
+`Cargo.toml`, and pushes the tag; the workflow creates the release as a draft; the maintainer
+reads it and publishes it. `.github/workflows/release.yml` runs only on a `v*` tag: it checks the
+tag, runs the build and checks above, and attaches the x86_64 runner's binaries and `SHA256SUMS`
+to the tag's release. It looks the release up in the list of releases, drafts included, so a
+second run attaches to the same draft instead of making another, and it stops if the tag has more
+than one. It never publishes a release and never replaces a file already attached. Every job
+reads the repository only, except that last one, which can write releases and nothing else.

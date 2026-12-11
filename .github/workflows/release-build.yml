@@ -12,7 +12,9 @@ permissions: {}
 jobs:
   # Both targets are cross-built on x86_64 Linux: the aarch64 bytes depend on the build host's
   # architecture, so x86_64 is the one canonical host. Each runner builds twice, the second time
-  # from a copy of the checkout in another folder, and both builds must match byte for byte.
+  # from a copy of the checkout in another folder and with another Cargo home (so the crates are
+  # fetched again elsewhere), and both builds must match byte for byte. Both runners use the same
+  # pinned image: this proves the build host does not matter, not that the distribution doesn't.
   build:
     name: build (${{ matrix.runner }})
     strategy:
@@ -51,7 +53,9 @@ jobs:
           second=$(mktemp -d)/elsewhere
           cp -a . "$second"
           rm -rf "$second/dist"
-          "$second/scripts/build-release.sh" "$RUNNER_TEMP/dist-again"
+          cargo_home=$(mktemp -d)/cargo-elsewhere
+          echo "CARGO_HOME: ${CARGO_HOME:-unset} first, $cargo_home now"
+          CARGO_HOME="$cargo_home" "$second/scripts/build-release.sh" "$RUNNER_TEMP/dist-again"
           diff dist/SHA256SUMS "$RUNNER_TEMP/dist-again/SHA256SUMS"
           for f in dist/serveralyzer-agent-*; do
             cmp "$f" "$RUNNER_TEMP/dist-again/${f#dist/}"
@@ -81,6 +85,33 @@ jobs:
           cat dists/dist-ubuntu-24.04/SHA256SUMS
           diff dists/dist-ubuntu-24.04/SHA256SUMS dists/dist-ubuntu-22.04/SHA256SUMS
           (cd dists/dist-ubuntu-22.04 && sha256sum -c SHA256SUMS)
+
+  # The docker recipe in docs/release.md, run as written there on the runner itself (the image has
+  # no git, so the commit time comes from outside), must give the runners' SHA256SUMS.
+  recipe:
+    name: docs recipe
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-ubuntu-24.04
+          path: "${{ runner.temp }}/published"
+
+      - name: Build as docs/release.md says
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD":/src -w /src \
+            -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc \
+            scripts/build-release.sh dist
+          diff dist/SHA256SUMS "$RUNNER_TEMP/published/SHA256SUMS"
 
   # The binaries that ship, run on their own architecture: the seccomp allowlist must cover what
   # static musl calls, and the sandbox line the app parses must show both layers on.
