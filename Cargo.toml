@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sabuf", "tools/gen-vectors"]
+members = ["crates/agent", "crates/sabuf", "tools/gen-vectors"]
 
 [workspace.package]
 version = "0.1.0"
