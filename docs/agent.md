@@ -88,6 +88,7 @@ any metric. Nothing can lift it, and it lasts until the process ends.
    `fcntl(fd, F_SETFD, FD_CLOEXEC)`, which the static musl build's `open` makes after
    `O_CLOEXEC`; both compare whole 64-bit arguments. The calls in `ALLOWED` in
    `crates/agent/src/sandbox.rs` are allowed; a unit test pins that list per architecture.
+   x86_64 adds `open`, which static musl calls there instead of `openat`, and `unlink`.
    Every other call fails with `EPERM`: `socket`, `socketpair`, `connect`, `io_uring_setup`,
    `execve`, `ptrace`, `kill` and any syscall a later kernel adds. If the filter cannot be
    installed, the command fails with `sandbox` before reading or writing anything; `init` may

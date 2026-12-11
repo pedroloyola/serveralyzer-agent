@@ -25,9 +25,10 @@ pub enum Landlock {
 
 /// The syscalls the agent makes once it is in the sandbox, by name for the test that pins them.
 /// `write` is allowed on stdout and stderr only, and `fcntl` only to set close-on-exec (musl's
-/// `open` does it again after `O_CLOEXEC`), so those two are checked apart from these. A plain
-/// run shows most of them under `strace` (`scripts/check-syscalls.sh`); the rest are paths a
-/// plain run does not take: removing the file when `init` runs out of disk (`unlink` on x86_64,
+/// `open` does it again after `O_CLOEXEC`), so those two are checked apart from these. On x86_64,
+/// static musl opens files with `open`, which that architecture still has, rather than `openat`.
+/// A plain run shows most of them under `strace` (`scripts/check-syscalls.sh`); the rest are paths
+/// a plain run does not take: removing the file when `init` runs out of disk (`unlink` on x86_64,
 /// `unlinkat`), `fstat` and `newfstatat` where the kernel has no `statx`, the allocator growing
 /// or giving back memory (`brk`, `mremap`, `madvise`), `clock_gettime` where the vDSO is missing,
 /// and `rt_sigreturn` after a signal.
@@ -35,6 +36,8 @@ const ALLOWED: &[(&str, libc::c_long)] = &[
     ("read", libc::SYS_read),
     ("close", libc::SYS_close),
     ("openat", libc::SYS_openat),
+    #[cfg(target_arch = "x86_64")]
+    ("open", libc::SYS_open),
     ("pread64", libc::SYS_pread64),
     ("pwrite64", libc::SYS_pwrite64),
     ("fstat", libc::SYS_fstat),
@@ -594,7 +597,8 @@ mod tests {
             "exit_group",
         ];
         if cfg!(target_arch = "x86_64") {
-            expected.insert(13, "unlink");
+            expected.insert(3, "open");
+            expected.insert(14, "unlink");
         }
         assert_eq!(
             names, expected,
