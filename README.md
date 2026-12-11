@@ -19,8 +19,9 @@ SSH session it already uses.
 `init` and `sample` run in a sandbox: a seccomp allowlist that refuses every other syscall, and
 Landlock where the kernel has it.
 
-Releases are static musl binaries for x86_64 and aarch64 Linux, built reproducibly, with their
-SHA-256 sums: `docs/release.md` says how to check one and how to build the same bytes yourself.
+Releases are static musl binaries for x86_64 and aarch64 Linux, built reproducibly by a toolchain
+checked against pinned commit hashes, with their SHA-256 sums: `docs/release.md` says how to check
+one, how to build the same bytes yourself, and how the release is made and scanned weekly.
 
 ## Build and test
 
@@ -30,8 +31,9 @@ cargo run -p gen-vectors            # regenerate vectors/
 cargo run -p gen-vectors -- --check # what CI runs
 ```
 
-The toolchain is pinned in `rust-toolchain.toml`. The only runtime dependency allowed in code
-that runs on a server is `libc`; `scripts/check-runtime-deps.sh` enforces it in CI.
+The toolchain is pinned in `rust-toolchain.toml`, and its commit hashes in
+`scripts/toolchain.pins`. The only runtime dependency allowed in code that runs on a server is
+`libc`; `scripts/check-runtime-deps.sh` enforces it in CI.
 `scripts/check-syscalls.sh` runs `init` and `sample` under `strace -f` (CI installs `strace`).
 
 ## Licence

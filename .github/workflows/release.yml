@@ -2,7 +2,7 @@ name: Release
 
 # On a version tag only: checks the tag, builds the binaries reproducibly (twice per runner, on two
 # runners, compared), runs them under strace on both architectures, and attaches them with their
-# SHA-256 sums to the tag's release. Only the last job can write, and only to releases.
+# SHA-256 sums to the tag's draft release. Only the last job can write, and only to releases.
 
 on:
   push:
@@ -40,9 +40,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-build.yml
 
-  # Attaches the binaries checked above. If the tag has no release yet, draft or published, it
-  # makes a draft for the maintainer to read and publish; it never publishes one itself, and never
-  # replaces a file already attached.
+  # Attaches the binaries checked above. Right before it writes, it reads the tag again: the tag
+  # must still point at the commit that was built, that commit must be on main, and the tag must
+  # name the version in that commit's Cargo.toml. If the tag has no release yet, it makes a draft
+  # for the maintainer to read and publish; if it has one, it attaches only while that release is
+  # still a draft. It never publishes a release, never replaces a file already attached, and never
+  # checks out or runs the repository's code.
   upload:
     name: upload
     needs: build
@@ -50,6 +53,10 @@ jobs:
     permissions:
       contents: write
     timeout-minutes: 5
+    # bash with pipefail, so a failed API call never reads as an empty answer.
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -66,17 +73,57 @@ jobs:
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
+      - name: Tag still names the built commit
+        run: |
+          # An annotated tag points at a tag object; follow it to the commit.
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")
+          type=$(jq -r .object.type <<<"$ref")
+          sha=$(jq -r .object.sha <<<"$ref")
+          for _ in 1 2 3 4 5; do
+            [ "$type" = tag ] || break
+            obj=$(gh api "repos/$GH_REPO/git/tags/$sha")
+            type=$(jq -r .object.type <<<"$obj")
+            sha=$(jq -r .object.sha <<<"$obj")
+          done
+          echo "tag $TAG: $type $sha, built: $GITHUB_SHA"
+          if [ "$type" != commit ] || [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "$TAG no longer points at the built commit $GITHUB_SHA" >&2
+            exit 1
+          fi
+
+          status=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...main" --jq .status)
+          echo "main compared with $GITHUB_SHA: $status"
+          case "$status" in
+            ahead | identical) ;;
+            *) echo "$GITHUB_SHA is not on main" >&2; exit 1 ;;
+          esac
+
+          cargo_toml=$(gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GH_REPO/contents/Cargo.toml?ref=$GITHUB_SHA")
+          version=$(printf '%s\n' "$cargo_toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
+          echo "version in Cargo.toml at $GITHUB_SHA: ${version:-none}"
+          if [ -z "$version" ] || [ "$TAG" != "v$version" ]; then
+            echo "$TAG does not name the version in Cargo.toml" >&2
+            exit 1
+          fi
+
       # Looked up in the list of releases, which has drafts too: getting a release by its tag does
       # not return a draft, and a second run would then make a second draft.
-      - name: Attach to the release
+      - name: Attach to the draft release
         working-directory: dist
         run: |
-          ids=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .id')
-          echo "releases for $TAG: ${ids:-none}"
-          if [ "$(printf '%s\n' "$ids" | grep -c .)" -gt 1 ]; then
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" |
+            jq -c --arg tag "$TAG" '.[] | select(.tag_name == $tag) | {id, draft}')
+          echo "releases for $TAG: ${releases:-none}"
+          count=$(printf '%s' "$releases" | grep -c . || true)
+          if [ "$count" -gt 1 ]; then
             echo "more than one release for $TAG; attach by hand" >&2
             exit 1
-          elif [ -n "$ids" ]; then
+          elif [ "$count" -eq 1 ]; then
+            if [ "$(jq -r .draft <<<"$releases")" != true ]; then
+              echo "the release for $TAG is no longer a draft; nothing attached" >&2
+              exit 1
+            fi
             gh release upload "$TAG" serveralyzer-agent-* SHA256SUMS
           else
             gh release create "$TAG" --draft --verify-tag --title "$TAG" \

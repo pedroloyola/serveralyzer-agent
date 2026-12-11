@@ -1,0 +1,41 @@
+name: Vulnerability scan
+
+# Weekly and on demand: cargo-audit checks Cargo.lock against the RustSec advisory database, so an
+# advisory for a crate the build uses shows up without waiting for the next pull request. It reads
+# the repository and nothing else, uses no secrets, and is not a required check: a failed run is
+# for the maintainer to read. The Rust standard library is not in Cargo.lock and is not covered.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    container:
+      image: rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A pinned version, built from its own Cargo.lock, outside the checkout so the repository's
+      # Cargo config and toolchain file play no part in it.
+      - name: cargo-audit
+        run: |
+          cd /
+          cargo install cargo-audit --version 0.23.0 --locked --root /tmp/cargo-audit
+          /tmp/cargo-audit/bin/cargo-audit --version
+
+      - name: Audit Cargo.lock
+        run: /tmp/cargo-audit/bin/cargo-audit audit --file Cargo.lock
