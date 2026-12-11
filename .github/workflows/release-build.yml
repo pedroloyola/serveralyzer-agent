@@ -43,7 +43,12 @@ jobs:
           persist-credentials: false
 
       - name: Toolchain
-        run: rustup show active-toolchain && rustc --version --verbose && cargo --version
+        run: rustup show active-toolchain && rustc --version --verbose && cargo --version --verbose
+
+      # build-release.sh checks the toolchain against scripts/toolchain.pins before each build;
+      # this proves that check stops a toolchain that differs.
+      - name: Toolchain check fails when it must
+        run: scripts/check-toolchain.sh --self-test
 
       - name: Build
         run: scripts/build-release.sh dist

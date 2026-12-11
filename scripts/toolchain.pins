@@ -1,0 +1,7 @@
+# The toolchain the release build must use, as `rustc -vV` and `cargo -vV` print it.
+# rust-toolchain.toml names the release; these lines pin the exact compiler and Cargo that release
+# was built from. scripts/check-toolchain.sh compares them before every release build. Bump all
+# three together with rust-toolchain.toml and the image digest.
+release 1.100.1
+rustc-commit-hash 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+cargo-commit-hash 3acc79c0c841844675bc53a605922dbfc441e750
