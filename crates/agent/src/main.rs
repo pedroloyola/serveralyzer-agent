@@ -1,15 +1,18 @@
 //! serveralyzer-agent: an optional metrics collector for ServerAlyzer Pro.
 //!
 //! `init` creates the samples file, `sample` (run once a minute by cron or a systemd user timer)
-//! appends one record to it, and `uninstall` removes the schedule and the agent's folder. It
-//! opens no socket and prints nothing on success; on failure it prints one fixed line on stderr,
-//! with no value and no path, and exits with that failure's code. See `docs/agent.md`.
+//! appends one record to it, and `uninstall` removes the schedule and the agent's folder. `init`
+//! and `sample` first enter a sandbox (seccomp, and Landlock where the kernel has it). It opens no
+//! socket. On success only `init` prints, one fixed line saying whether Landlock is on; on failure
+//! it prints one fixed line on stderr, with no value and no path, and exits with that failure's
+//! code. See `docs/agent.md`.
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("serveralyzer-agent runs on Linux only");
 
 mod metrics;
 mod ring;
+mod sandbox;
 mod sys;
 mod uninstall;
 
@@ -48,6 +51,8 @@ pub enum Fail {
     CrontabRestoreFailed,
     /// The folder or the samples file is a symlink or not of the expected type.
     UnsafePath,
+    /// The sandbox could not be entered. Nothing was read or written.
+    Sandbox,
 }
 
 impl Fail {
@@ -67,11 +72,11 @@ impl Fail {
             Self::CrontabRestored => "crontab_restored",
             Self::CrontabRestoreFailed => "crontab_restore_failed",
             Self::UnsafePath => "unsafe_path",
+            Self::Sandbox => "sandbox",
         }
     }
 
-    /// The exit code. 1 is never used, so it cannot be mistaken for a crash of the wrapper; 15
-    /// is kept for the sandbox.
+    /// The exit code. 1 is never used, so it cannot be mistaken for a crash of the wrapper.
     pub fn exit(self) -> u8 {
         match self {
             Self::Usage => 2,
@@ -87,6 +92,7 @@ impl Fail {
             Self::CrontabRestored => 12,
             Self::CrontabRestoreFailed => 13,
             Self::UnsafePath => 14,
+            Self::Sandbox => 15,
         }
     }
 
@@ -156,8 +162,25 @@ fn run(args: &[OsString]) -> Result<(), Fail> {
     }
     let paths = Paths::from_env()?;
     match command {
-        "init" => ring::init(&paths, wall_ms()),
-        "sample" => ring::sample(&paths),
+        "init" => {
+            // The folder is made before the sandbox, which can only name what exists.
+            let dir = ring::make_dir(&paths.dir)?;
+            let line = match sandbox::enter(&dir)? {
+                sandbox::Landlock::On => "sandbox: seccomp landlock",
+                sandbox::Landlock::Off => "sandbox: seccomp",
+            };
+            ring::init(&paths, wall_ms())?;
+            // Printed once the file is in place, so a failure prints only its own line. Nothing
+            // to do if stdout is gone: the file is there either way.
+            let _ = writeln!(io::stdout(), "{line}");
+            Ok(())
+        }
+        "sample" => {
+            sys::alarm(ring::ALARM_SECS);
+            let dir = ring::open_dir(&paths.dir)?;
+            sandbox::enter(&dir)?;
+            ring::sample(&paths)
+        }
         _ => uninstall::uninstall(&paths),
     }
 }

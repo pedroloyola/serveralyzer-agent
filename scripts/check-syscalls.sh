@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs the release binary's `init` and `sample` under `strace -f` in a fresh $HOME and fails if
+# either makes any socket-family or io_uring call, if the seccomp filter is not installed, or if
+# any call after it is refused (EPERM from seccomp, EACCES from Landlock): the allowlist in
+# crates/agent/src/sandbox.rs would then be missing a call the agent makes. Needs `strace`.
+#
+# usage: scripts/check-syscalls.sh
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cargo build --locked --release --quiet --manifest-path "$root/Cargo.toml" -p serveralyzer-agent
+bin="${CARGO_TARGET_DIR:-$root/target}/release/serveralyzer-agent"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/home"
+
+status=0
+for command in init sample; do
+    trace="$work/$command.trace"
+    if ! env -i HOME="$work/home" strace -f -qq -o "$trace" "$bin" "$command" >"$work/out" 2>&1; then
+        echo "$command: exited non-zero: $(cat "$work/out")" >&2
+        status=1
+        continue
+    fi
+    # One line per call: "PID name(args) = result". Drop the PID.
+    sed 's/^[0-9]* *//' "$trace" >"$work/calls"
+
+    if grep -E '^(socket|socketpair|connect|bind|listen|accept4?|sendto|sendmsg|sendmmsg|recvfrom|recvmsg|recvmmsg|io_uring_[a-z]+)\(' "$work/calls"; then
+        echo "$command: made a socket-family or io_uring call" >&2
+        status=1
+    fi
+    if ! grep -q '^seccomp(SECCOMP_SET_MODE_FILTER, .*) = 0$' "$work/calls"; then
+        echo "$command: the seccomp filter was not installed" >&2
+        status=1
+        continue
+    fi
+    after=$(sed '1,/^seccomp(SECCOMP_SET_MODE_FILTER/d' "$work/calls")
+    if ! printf '%s\n' "$after" | grep -q '^openat('; then
+        echo "$command: no openat after the filter; is the trace complete?" >&2
+        status=1
+    fi
+    if printf '%s\n' "$after" | grep -E '= -1 (EPERM|EACCES)'; then
+        echo "$command: a call was refused inside the sandbox" >&2
+        status=1
+    fi
+    echo "$command: $(printf '%s\n' "$after" | sed -n 's/^\([a-z0-9_]*\)(.*/\1/p' | sort -u | tr '\n' ' ')"
+done
+exit "$status"

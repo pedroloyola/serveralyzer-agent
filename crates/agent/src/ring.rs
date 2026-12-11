@@ -14,7 +14,7 @@ use crate::{Fail, Paths, is_no_space, metrics, sys, wall_ms};
 /// `sample` gives up, writing nothing, when it has taken longer than this.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 /// The kernel ends `sample` after this many seconds if it is somehow still running.
-const ALARM_SECS: u32 = 6;
+pub const ALARM_SECS: u32 = 6;
 /// The gap between the two readings of `/proc/stat`.
 const CPU_GAP: Duration = Duration::from_millis(500);
 
@@ -58,8 +58,8 @@ fn read_capped(file: &File) -> io::Result<Vec<u8>> {
 
 /// Creates the agent's folder 0700 if it is missing, and refuses one that is not a real folder.
 /// The mode is set through a descriptor opened without following a symlink, so a folder swapped
-/// for a link after the check is never followed.
-pub fn make_dir(dir: &Path) -> Result<(), Fail> {
+/// for a link after the check is never followed. Returns that descriptor.
+pub fn make_dir(dir: &Path) -> Result<File, Fail> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent).map_err(|e| Fail::from_io(&e))?;
     }
@@ -82,14 +82,34 @@ pub fn make_dir(dir: &Path) -> Result<(), Fail> {
     }
     folder
         .set_permissions(Permissions::from_mode(0o700))
-        .map_err(|e| Fail::from_io(&e))
+        .map_err(|e| Fail::from_io(&e))?;
+    Ok(folder)
+}
+
+/// Opens the agent's folder for `sample`, only to name it to the sandbox: `no_file` when it is
+/// missing, `unsafe_path` when it is a symlink or not a folder.
+pub fn open_dir(dir: &Path) -> Result<File, Fail> {
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ENOENT) => Fail::NoFile,
+            Some(libc::ENOTDIR | libc::ELOOP) => Fail::UnsafePath,
+            _ => Fail::from_io(&e),
+        })?;
+    let meta = folder.metadata().map_err(|e| Fail::from_io(&e))?;
+    if !meta.is_dir() {
+        return Err(Fail::UnsafePath);
+    }
+    Ok(folder)
 }
 
 /// Creates the samples file, or keeps it when it is already a valid format version 1 file.
 /// Anything else there (another format version, a damaged header, a wrong length) is replaced
-/// by an empty file. Out of disk, it removes what it wrote and fails with `no_space`.
+/// by an empty file. Out of disk, it removes what it wrote and fails with `no_space`. The folder
+/// must exist: [`make_dir`] comes first.
 pub fn init(paths: &Paths, now_ms: u64) -> Result<(), Fail> {
-    make_dir(&paths.dir)?;
     let path = paths.samples();
     let file = open(&path, true).map_err(|e| Fail::from_io(&e))?;
     if !try_lock(&file)? {
@@ -168,9 +188,8 @@ fn read_metrics() -> Reading {
 }
 
 /// Appends one sample. Exits quietly, writing nothing, when another run holds the lock or the
-/// disk is full; a missed minute is not an error.
+/// disk is full; a missed minute is not an error. The caller sets the alarm first.
 pub fn sample(paths: &Paths) -> Result<(), Fail> {
-    sys::alarm(ALARM_SECS);
     let started = Instant::now();
     let file = match open(&paths.samples(), false) {
         Ok(file) => file,
@@ -236,15 +255,20 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// A fresh folder under the system temp folder, removed on drop.
-    struct TempDir(PathBuf);
+    /// A fresh folder under the system temp folder, removed on drop. While it lives the sandbox
+    /// tests do not fork, so no child keeps a lock of this test's files.
+    struct TempDir(
+        PathBuf,
+        #[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>,
+    );
 
     impl TempDir {
         fn new(name: &str) -> Self {
+            let guard = sys::no_fork();
             let dir = std::env::temp_dir().join(format!("sa-ring-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            Self(dir, guard)
         }
     }
 
@@ -271,6 +295,12 @@ mod tests {
             disk: Some(10_000),
             load1: Some(0),
         }
+    }
+
+    /// `init` as the binary runs it, without the sandbox: the folder first.
+    fn init(paths: &Paths, now_ms: u64) -> Result<(), Fail> {
+        make_dir(&paths.dir)?;
+        super::init(paths, now_ms)
     }
 
     fn sample_at(paths: &Paths, wall_ms: u64, boot_s: u32) -> Result<(), Fail> {
@@ -341,18 +371,25 @@ mod tests {
         fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
         make_dir(&dir).unwrap();
         assert_eq!(mode(&dir), 0o700);
+        open_dir(&dir).unwrap();
 
         let target = tmp.0.join("elsewhere");
         fs::create_dir_all(&target).unwrap();
         fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
         let link = tmp.0.join("share/link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(make_dir(&link), Err(Fail::UnsafePath));
+        assert_eq!(make_dir(&link).err(), Some(Fail::UnsafePath));
+        assert_eq!(open_dir(&link).err(), Some(Fail::UnsafePath));
         assert_eq!(mode(&target), 0o755, "the link's target keeps its mode");
 
         let file = tmp.0.join("share/file");
         fs::write(&file, b"").unwrap();
-        assert_eq!(make_dir(&file), Err(Fail::UnsafePath));
+        assert_eq!(make_dir(&file).err(), Some(Fail::UnsafePath));
+        assert_eq!(open_dir(&file).err(), Some(Fail::UnsafePath));
+        assert_eq!(
+            open_dir(&tmp.0.join("share/none")).err(),
+            Some(Fail::NoFile)
+        );
     }
 
     #[test]

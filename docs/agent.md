@@ -23,9 +23,11 @@ only `samples.sabuf` and `crontab.bak`.
 
 ## Commands
 
-Each takes no options. On success it prints nothing and exits 0.
+Each takes no options. On success it exits 0 and prints nothing, except `init`, which prints the
+one line of the sandbox section below.
 
-`init` creates the folder (0700) and `samples.sabuf` (0600), all slots empty. A file that is
+`init` creates the folder (0700), enters the sandbox, then creates `samples.sabuf` (0600), all
+slots empty. A file that is
 already a valid format version 1 file of the right length is kept with its samples. Anything else
 there, such as another format version, a damaged header or a wrong length, is replaced by an
 empty file. Out of disk it removes what it wrote and fails with `no_space`. It fails with `busy`
@@ -33,15 +35,18 @@ while a `sample` holds the file.
 
 `sample` appends one record:
 
-1. Opens the existing file (never creates it) and takes its lock without waiting. If another run
+1. Opens the folder without following a symlink (`no_file` if it is missing, `unsafe_path` if it
+   is a symlink or not a folder) and enters the sandbox.
+2. Opens the existing file (never creates it) and takes its lock without waiting. If another run
    holds it, it exits 0 and writes nothing.
-2. Reads the file and picks the next `seq`, as `file-format.md` says.
-3. Reads `/proc/stat` twice, 500 ms apart, then `/proc/meminfo`, `statvfs("/")` and
+3. Reads the file and picks the next `seq`, as `file-format.md` says.
+4. Reads `/proc/stat` twice, 500 ms apart, then `/proc/meminfo`, `statvfs("/")` and
    `/proc/loadavg`, the wall clock and `CLOCK_BOOTTIME`.
-4. Writes the 32-byte record with one `pwrite` at its slot. No `fsync`: a torn write fails its
+5. Writes the 32-byte record with one `pwrite` at its slot. No `fsync`: a torn write fails its
    CRC and the reader skips it.
 
-It gives up after 5 seconds, writing nothing; at 6 seconds the kernel ends it (`alarm`). A full
+It gives up after 5 seconds, writing nothing; at 6 seconds the kernel ends it (`alarm`, set
+before anything else). A full
 disk at the write skips that minute and exits 0.
 
 `uninstall` removes the schedule entry named in `schedule`, then the folder. With no `schedule`
@@ -66,6 +71,34 @@ an error.
 
 It refuses a folder that is a symlink. `uninstall` runs `crontab` and `systemctl`, so unlike
 `init` and `sample` it does not run in the sandbox.
+
+## Sandbox
+
+`init` and `sample` enter it once the folder exists and before they open `samples.sabuf` or read
+any metric. Nothing can lift it, and it lasts until the process ends.
+
+1. Landlock, where the kernel has it (5.13 or later, and turned on). Every file system right the
+   kernel's Landlock version knows is denied except: in the agent's folder, reading, writing,
+   creating, truncating and removing regular files; and reading `/proc/stat`, `/proc/meminfo` and
+   `/proc/loadavg`. Where the kernel has no Landlock, or a container refuses the call, this step
+   is skipped. Once the kernel has said it has Landlock, any failure is `sandbox`.
+2. `no_new_privs`, then a seccomp filter. A syscall through another ABI (i386, x32) ends the
+   process. `write` is allowed on fd 1 and 2 only. The calls in `ALLOWED` in
+   `crates/agent/src/sandbox.rs` are allowed; a unit test pins that list per architecture.
+   Every other call fails with `EPERM`: `socket`, `socketpair`, `connect`, `io_uring_setup`,
+   `execve`, `ptrace`, `kill` and any syscall a later kernel adds. If the filter cannot be
+   installed, the command fails with `sandbox` before reading or writing anything; `init` may
+   have created the empty folder.
+
+After entering it, `init` prints one line on stdout, once `samples.sabuf` is in place:
+
+| Line | Meaning |
+|---|---|
+| `sandbox: seccomp landlock` | both are on |
+| `sandbox: seccomp` | the kernel has no Landlock; seccomp is on |
+
+`sample` prints nothing. CI runs both commands under `strace -f` (`scripts/check-syscalls.sh`) and
+fails on any socket-family or `io_uring` call and on any call refused inside the sandbox.
 
 ## Metrics
 
@@ -99,6 +132,6 @@ value and no path, and exits with the code's number. Exit 1 is never used.
 | 12 | `crontab_restored` | the edited crontab did not stick; the original is back, folder kept |
 | 13 | `crontab_restore_failed` | putting the original back failed too, or an earlier run left `crontab.bak`; the original is in `crontab.bak` |
 | 14 | `unsafe_path` | the folder, `samples.sabuf` or `schedule` is a symlink or not the expected type |
-| 15 | | kept for the sandbox |
+| 15 | `sandbox` | the sandbox could not be entered (see above); nothing was read or written |
 
 A held lock and a full disk during `sample` are not failures: that minute is skipped, exit 0.

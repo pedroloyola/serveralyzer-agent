@@ -55,3 +55,11 @@ jobs:
 
       - name: Runtime dependencies are libc only
         run: scripts/check-runtime-deps.sh
+
+      # strace from Debian bookworm, as shipped in the image's own apt sources. It only watches
+      # the run; nothing it installs is built into the binary.
+      - name: Syscalls under strace
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends strace
+          scripts/check-syscalls.sh
