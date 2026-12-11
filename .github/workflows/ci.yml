@@ -76,3 +76,10 @@ jobs:
           env -i HOME="$home" target/release/serveralyzer-agent init >"$home/out"
           echo "init: $(cat "$home/out")"
           printf 'sandbox: seccomp landlock\n' | cmp - "$home/out"
+
+  # The reproducible release build and its checks, as the release workflow runs them on a tag.
+  release-build:
+    name: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
