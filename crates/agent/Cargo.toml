@@ -14,8 +14,9 @@ libc = "0.2"
 sabuf = { path = "../sabuf" }
 
 # The workspace lints, except `unsafe_code`: the agent needs a few libc calls that std does not
-# wrap (statvfs, CLOCK_BOOTTIME, alarm). They live in `src/sys.rs`, the one module allowed to use
-# `unsafe`; everywhere else it is still an error.
+# wrap (statvfs, CLOCK_BOOTTIME, alarm, prctl, seccomp, Landlock). They live in `src/sys.rs`, the
+# one module allowed to use `unsafe`; everywhere else it is still an error. `tests/cli.rs` also
+# allows it, to install a seccomp filter in the child it runs.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

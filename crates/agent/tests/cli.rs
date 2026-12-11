@@ -2,9 +2,13 @@
 //! `systemctl` commands first on `$PATH`.
 
 #![allow(missing_docs, clippy::indexing_slicing)]
+// Only `run_denying`, which installs a seccomp filter in the child before it runs the binary.
+#![allow(unsafe_code)]
 
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -75,15 +79,55 @@ impl Home {
         );
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
-        Command::new(BIN)
+        let mut command = Command::new(BIN);
+        command
             .args(args)
             .env_clear()
             .env("HOME", self.home())
-            .env("PATH", path)
-            .output()
-            .unwrap()
+            .env("PATH", path);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs the binary under an outer seccomp filter that fails syscall `nr` with `errno`, as a
+    /// container refusing that call would.
+    fn run_denying(&self, args: &[&str], nr: libc::c_long, errno: i32) -> Output {
+        let nr = u32::try_from(nr).unwrap();
+        let program = [
+            // Load the syscall number; if it is `nr`, fail it, else allow it.
+            filter(0x20, 0, 0, 0),
+            filter(0x15, 0, 1, nr),
+            filter(0x06, 0, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
+            filter(0x06, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let mut command = self.command(args);
+        // SAFETY: the closure runs in the forked child before exec and only makes two syscalls on
+        // memory it owns; it allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let prog = libc::sock_fprog {
+                    len: 4,
+                    filter: program.as_ptr().cast_mut(),
+                };
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                    || libc::syscall(
+                        libc::SYS_seccomp,
+                        libc::SECCOMP_SET_MODE_FILTER,
+                        0,
+                        &raw const prog,
+                    ) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.output().unwrap()
     }
 
     fn ring(&self) -> sabuf::Ring {
@@ -95,6 +139,27 @@ impl Drop for Home {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+fn filter(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter { code, jt, jf, k }
+}
+
+/// `init` succeeded and printed only its sandbox line.
+fn inited(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "status {:?}, stderr {:?}",
+        out.status,
+        out.stderr
+    );
+    assert!(out.stderr.is_empty());
+    let line = String::from_utf8(out.stdout.clone()).unwrap();
+    assert!(
+        line == "sandbox: seccomp landlock\n" || line == "sandbox: seccomp\n",
+        "{line:?}"
+    );
+    line
 }
 
 fn ok(out: &Output) {
@@ -126,7 +191,7 @@ fn mode(path: &Path) -> u32 {
 #[test]
 fn init_then_sample_records_this_machine() {
     let h = Home::new("sample");
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     assert_eq!(mode(&h.dir()), 0o700);
     assert_eq!(mode(&h.samples()), 0o600);
     assert_eq!(
@@ -147,7 +212,7 @@ fn init_then_sample_records_this_machine() {
     );
     assert!(r.wall_ms > 1_600_000_000_000);
 
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     ok(&h.run(&["sample"]));
     let seqs: Vec<u32> = h.ring().records.iter().map(|r| r.seq).collect();
     assert_eq!(seqs, [1, 2], "init keeps a valid file");
@@ -156,7 +221,7 @@ fn init_then_sample_records_this_machine() {
 #[test]
 fn sample_skips_while_the_lock_is_held() {
     let h = Home::new("lock");
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     let holder = File::options()
         .read(true)
         .write(true)
@@ -191,10 +256,100 @@ fn failures_print_one_fixed_line() {
 }
 
 #[test]
+fn no_seccomp_means_no_sample() {
+    let h = Home::new("noseccomp");
+    fails(
+        &h.run_denying(&["init"], libc::SYS_seccomp, libc::EPERM),
+        "sandbox",
+        15,
+    );
+    assert!(!h.samples().exists(), "init wrote nothing");
+
+    inited(&h.run(&["init"]));
+    let before = fs::read(h.samples()).unwrap();
+    fails(
+        &h.run_denying(&["sample"], libc::SYS_seccomp, libc::EPERM),
+        "sandbox",
+        15,
+    );
+    fails(
+        &h.run_denying(&["sample"], libc::SYS_seccomp, libc::ENOSYS),
+        "sandbox",
+        15,
+    );
+    assert_eq!(
+        fs::read(h.samples()).unwrap(),
+        before,
+        "sample wrote nothing"
+    );
+}
+
+/// Whether this kernel, as this process sees it, has Landlock: the query the agent makes.
+fn kernel_has_landlock() -> bool {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    // SAFETY: with a null attribute and size 0 the kernel reads no memory; it returns the ABI
+    // version or fails.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    abi >= 1
+}
+
+#[test]
+fn init_says_landlock_exactly_when_the_kernel_has_it() {
+    let has = kernel_has_landlock();
+    assert!(
+        has || std::env::var_os("SERVERALYZER_AGENT_REQUIRE_LANDLOCK").is_none(),
+        "SERVERALYZER_AGENT_REQUIRE_LANDLOCK is set but this kernel has no Landlock"
+    );
+    let h = Home::new("landlockline");
+    let want = if has {
+        "sandbox: seccomp landlock\n"
+    } else {
+        "sandbox: seccomp\n"
+    };
+    assert_eq!(inited(&h.run(&["init"])), want);
+}
+
+#[test]
+fn no_landlock_still_samples_under_seccomp() {
+    let h = Home::new("nolandlock");
+    let out = h.run_denying(&["init"], libc::SYS_landlock_create_ruleset, libc::ENOSYS);
+    assert_eq!(inited(&out), "sandbox: seccomp\n");
+    ok(&h.run_denying(
+        &["sample"],
+        libc::SYS_landlock_create_ruleset,
+        libc::EOPNOTSUPP,
+    ));
+    assert_eq!(h.ring().records.len(), 1);
+}
+
+#[test]
+fn sample_refuses_a_symlinked_folder() {
+    let h = Home::new("dirlink");
+    inited(&h.run(&["init"]));
+    let moved = h.root.join("moved");
+    fs::rename(h.dir(), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, h.dir()).unwrap();
+    fails(&h.run(&["sample"]), "unsafe_path", 14);
+    assert!(
+        sabuf::parse(&fs::read(moved.join("samples.sabuf")).unwrap())
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
+#[test]
 fn uninstall_removes_only_the_agents_cron_lines() {
     let h = Home::new("cron");
     h.fake_crontab(false);
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     let mine = "* * * * * ~/.local/share/serveralyzer-agent/run sample # serveralyzer-agent\n";
     fs::write(
@@ -221,7 +376,7 @@ fn uninstall_removes_only_the_agents_cron_lines() {
 fn uninstall_with_no_crontab_still_removes_the_folder() {
     let h = Home::new("nocron");
     h.fake_crontab(false);
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     ok(&h.run(&["uninstall"]));
     assert!(!h.dir().exists());
@@ -232,7 +387,7 @@ fn uninstall_with_no_crontab_still_removes_the_folder() {
 fn uninstall_keeps_the_folder_when_the_crontab_will_not_change() {
     let h = Home::new("badcron");
     h.fake_crontab(true);
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     let table = "MAILTO=me\n* * * * * run sample # serveralyzer-agent\n";
     fs::write(h.crontab_file(), table).unwrap();
@@ -252,7 +407,7 @@ fn uninstall_keeps_the_folder_when_the_crontab_will_not_change() {
 fn uninstall_never_destroys_the_only_backup() {
     let h = Home::new("restorefail");
     h.fake_crontab_with("cat >/dev/null; exit 1", "");
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     let table = "MAILTO=me\n* * * * * run sample # serveralyzer-agent\n0 3 * * * backup.sh\n";
     fs::write(h.crontab_file(), table).unwrap();
@@ -284,7 +439,7 @@ fn uninstall_accepts_a_crontab_that_lists_with_a_header() {
         &format!("cat >'{}'", store.display()),
         "# DO NOT EDIT THIS FILE - edit the master and reinstall.\n",
     );
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     fs::write(
         &store,
@@ -306,7 +461,7 @@ fn uninstall_accepts_a_crontab_that_lists_with_a_header() {
 fn uninstall_refuses_a_schedule_that_is_not_a_regular_file() {
     let h = Home::new("schedule");
     h.fake_crontab(false);
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     let schedule = h.dir().join("schedule");
 
     std::os::unix::fs::symlink("/dev/zero", &schedule).unwrap();
@@ -329,7 +484,7 @@ fn uninstall_refuses_a_schedule_that_is_not_a_regular_file() {
 fn uninstall_refuses_an_unreadable_crontab() {
     let h = Home::new("cronerr");
     h.fake("crontab", "echo 'crontab: permission denied' >&2\nexit 1\n");
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "cron\n").unwrap();
     fails(&h.run(&["uninstall"]), "crontab_unreadable", 11);
     assert!(h.samples().exists());
@@ -340,7 +495,7 @@ fn uninstall_removes_the_systemd_units() {
     let h = Home::new("systemd");
     let log = h.root.join("systemctl.log");
     h.fake("systemctl", &format!("echo \"$*\" >>'{}'\n", log.display()));
-    ok(&h.run(&["init"]));
+    inited(&h.run(&["init"]));
     fs::write(h.dir().join("schedule"), "systemd\n").unwrap();
     let units = h.home().join(".config/systemd/user");
     fs::create_dir_all(units.join("timers.target.wants")).unwrap();

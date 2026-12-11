@@ -9,13 +9,14 @@ SSH session it already uses.
 ## Layout
 
 - `docs/file-format.md`: the `samples.sabuf` format, the contract between the agent and the app.
-- `docs/agent.md`: the binary's commands, folder, metrics and failure codes.
+- `docs/agent.md`: the binary's commands, folder, sandbox, metrics and failure codes.
 - `crates/agent`: the `serveralyzer-agent` binary: `init`, `sample`, `uninstall`.
 - `crates/sabuf`: reader and writer of that format. No dependencies.
 - `tools/gen-vectors`: generates the golden vectors in `vectors/`; `--check` verifies them.
 - `vectors/`: golden files every reader must pass, described in `vectors/manifest.json`.
 
-The sandbox and the reproducible release build come in later changes.
+`init` and `sample` run in a sandbox: a seccomp allowlist that refuses every other syscall, and
+Landlock where the kernel has it. The reproducible release build comes in a later change.
 
 ## Build and test
 
@@ -27,6 +28,7 @@ cargo run -p gen-vectors -- --check # what CI runs
 
 The toolchain is pinned in `rust-toolchain.toml`. The only runtime dependency allowed in code
 that runs on a server is `libc`; `scripts/check-runtime-deps.sh` enforces it in CI.
+`scripts/check-syscalls.sh` runs `init` and `sample` under `strace -f` (CI installs `strace`).
 
 ## Licence
 
